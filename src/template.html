@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f3eb" />
+  <title>智绘书架 · 小说插图阅读器</title>
+  <style>
+{{INLINE_STYLES}}
+</style>
+</head>
+<body>
+  <!-- 书架视图 -->
+  <div id="view-shelf" class="view active">
+    <header class="shelf-header">
+      <div class="brand">
+        <span class="brand-seal">绘</span>
+        <div>
+          <h1>智绘书架</h1>
+          <div id="st-sync-pill" class="sync-pill">
+            <span class="dot"></span>
+            <span id="st-sync-text">正在读取酒馆智绘姬配置...</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-shelf-settings" class="icon-btn" title="阅读与智绘姬联动设置">设置</button>
+        <button id="btn-exit-st" class="outline-btn">回酒馆</button>
+        <label class="primary-btn import-btn" for="file-import-input">
+          <span>＋ 导入 TXT</span>
+          <input id="file-import-input" type="file" accept=".txt,text/plain" hidden />
+        </label>
+      </div>
+    </header>
+
+    <main class="shelf-main">
+      <div id="drop-zone" class="drop-zone hidden">松开即可导入 TXT 小说</div>
+
+      <!-- Tab 1: 我的书架 -->
+      <div id="shelf-tab-books">
+        <div id="shelf-hero" class="shelf-hero hidden"></div>
+        <div id="shelf-toolbar" class="shelf-toolbar hidden">
+          <div class="shelf-search-wrap">
+            <input id="shelf-search" type="search" placeholder="搜索书架中的小说..." />
+          </div>
+          <select id="shelf-sort" class="shelf-sort-sel" title="排序方式">
+            <option value="recent">最近阅读</option>
+            <option value="ills">插图最多</option>
+            <option value="chars">字数最多</option>
+            <option value="created">导入时间</option>
+          </select>
+          <button id="btn-shelf-view-mode" class="shelf-view-btn" title="切换封面墙/列表视图">☰</button>
+        </div>
+        <div id="book-grid" class="book-grid"></div>
+        <div id="shelf-empty" class="empty-state hidden">
+          <div class="empty-glyph">书</div>
+          <h2>还没有导入小说</h2>
+          <p>支持 UTF-8 / GBK 编码的 <code>.txt</code> 小说，自动识别章节目录。<br/>阅读时实时同步酒馆「智绘姬」配置，按「一章 = 一楼」自动配插图。</p>
+          <label class="primary-btn" for="file-import-input">选择本地 TXT 小说</label>
+        </div>
+      </div>
+
+      <!-- Tab 2: 搜书与发现（Legado 3.0 聚合搜书 + 发现分类快捷入口） -->
+      <div id="shelf-tab-discover" class="hidden">
+        <div class="discover-seg">
+          <button class="discover-seg-btn active" data-discover-mode="search">🔍 聚合搜书</button>
+          <button class="discover-seg-btn" data-discover-mode="explore">🧭 发现分类</button>
+        </div>
+
+        <!-- 子视图 A：聚合搜书 -->
+        <div id="discover-search-pane">
+          <div class="src-bar">
+            <div class="src-search-box">
+              <input id="src-search-input" type="search" placeholder="输入书名或作者，聚合搜索已启用书源..." />
+              <button id="btn-src-search" class="primary-btn compact">搜书</button>
+              <button id="btn-src-stop" class="outline-btn hidden" style="padding:0 12px;">停止</button>
+            </div>
+          </div>
+          <div id="src-search-status" class="src-status-banner">
+            <span>输入书名开始搜索（将并发检索所有已启用的 Legado 书源）</span>
+            <select id="src-result-filter" class="shelf-sort-sel" style="height:28px;font-size:11px;">
+              <option value="all">全部书源</option>
+            </select>
+          </div>
+          <div id="src-search-results" class="src-result-list"></div>
+        </div>
+
+        <!-- 子视图 B：发现分类（仿开源阅读快捷胶囊墙） -->
+        <div id="discover-explore-pane" class="hidden">
+          <div id="explore-sources-view">
+            <div class="src-bar">
+              <div class="shelf-search-wrap">
+                <input id="explore-filter-input" type="search" placeholder="筛选发现源..." />
+              </div>
+            </div>
+            <div id="explore-acc-list" class="explore-acc-list"></div>
+          </div>
+          <div id="explore-books-view" class="hidden">
+            <div class="explore-books-head">
+              <button id="btn-explore-back" class="src-mini-btn">← 返回发现源</button>
+              <strong id="explore-books-title" style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:center;"></strong>
+              <span id="explore-books-page" class="stat-chip">第 1 页</span>
+            </div>
+            <div id="explore-books-list" class="src-result-list"></div>
+            <div id="explore-more-wrap" class="hidden" style="text-align:center;margin-top:14px;">
+              <button id="btn-explore-more" class="outline-btn" style="min-width:160px;">加载下一页</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: 书源管理中心（Legado 3.0 JSON 导入/测试/启停） -->
+      <div id="shelf-tab-sources" class="hidden">
+        <div class="src-status-banner">
+          <div id="src-proxy-status"><span class="src-status-dot"></span>正在检测酒馆跨域代理...</div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button id="btn-src-check-proxy" class="src-mini-btn">重新检测</button>
+            <span id="src-count-badge" class="stat-chip accent">0 条书源</span>
+          </div>
+        </div>
+        <div class="src-bar">
+          <label class="primary-btn compact" for="file-import-source" style="cursor:pointer;">
+            <span>＋ 导入 JSON 文件</span>
+            <input id="file-import-source" type="file" accept=".json,application/json,text/plain" hidden />
+          </label>
+          <button id="btn-src-import-paste" class="outline-btn" style="padding:7px 12px;font-size:12px;">粘贴 JSON / 网址导入</button>
+          <button id="btn-src-export" class="outline-btn" style="padding:7px 12px;font-size:12px;">导出书源</button>
+        </div>
+        <div class="src-bar">
+          <div class="shelf-search-wrap">
+            <input id="src-mgr-filter" type="search" placeholder="筛选书源名称 / 分组 / 网址..." />
+          </div>
+          <button id="btn-src-enable-all" class="src-mini-btn">全启用</button>
+          <button id="btn-src-disable-all" class="src-mini-btn">全禁用</button>
+          <button id="btn-src-clear-bad" class="src-mini-btn danger">删失效源</button>
+        </div>
+        <div id="src-mgr-list" class="src-mgr-list"></div>
+      </div>
+    </main>
+
+    <nav class="shelf-tabbar" aria-label="书架导航">
+      <button class="shelf-tab-btn active" data-shelf-tab="books"><span class="tab-ico">📚</span><span>书架</span></button>
+      <button class="shelf-tab-btn" data-shelf-tab="discover"><span class="tab-ico">🔍</span><span>找书</span></button>
+      <button class="shelf-tab-btn" data-shelf-tab="sources"><span class="tab-ico">🧩</span><span>书源</span></button>
+    </nav>
+  </div>
+
+  <!-- 沉浸阅读视图 -->
+  <div id="view-reader" class="view">
+    <header class="reader-topbar">
+      <button id="btn-back-shelf" class="ghost-btn">← 书架</button>
+      <div class="reader-title-wrap">
+        <div id="reader-book-title" class="reader-book-title"></div>
+        <div id="reader-ch-subtitle" class="reader-ch-subtitle"></div>
+      </div>
+      <div class="reader-top-actions">
+        <button id="btn-open-gallery" class="ghost-btn" title="预览本书全部已生成插图">画廊</button>
+        <button id="btn-open-chars" class="ghost-btn" title="本书角色外貌设定">角色</button>
+        <button id="btn-reader-settings" class="icon-btn" title="排版与联动设置">设置</button>
+      </div>
+    </header>
+
+    <!-- 顶部状态条容器（当前章生图 + 后台预加载上下顺排，永不重叠） -->
+    <div class="status-banners">
+      <div id="gen-banner" class="gen-banner hidden">
+        <div class="gen-banner-row">
+          <span class="spinner"></span>
+          <span id="gen-banner-text">准备生成插图...</span>
+          <button id="btn-cancel-gen" class="text-btn danger">停止</button>
+        </div>
+        <div class="gen-progress-track"><div id="gen-progress-fill" class="gen-progress-fill"></div></div>
+      </div>
+      <div id="preload-banner" class="preload-banner hidden">
+        <span class="spinner"></span>
+        <span id="preload-banner-text">后台预画准备中...</span>
+        <button id="btn-stop-preload" class="text-btn danger">暂停</button>
+      </div>
+    </div>
+
+    <article id="reader-article" class="reader-article">
+      <div class="chapter-header">
+        <h2 id="chapter-title" class="chapter-title"></h2>
+        <div class="chapter-meta" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="chapter-meta-info"></span>
+          <span id="chapter-ledger-badge" class="badge hidden" title="本章已记录分镜状态账本，下章自动延续">已延续分镜账本</span>
+          <button id="btn-edit-chapter-text" type="button" class="text-btn" style="font-size:12px;margin-left:auto;" title="直接编辑本章标题与小说正文">✏️ 编辑正文</button>
+        </div>
+        <div id="chapter-pending-bar" class="chapter-pending-bar hidden">
+          <span id="chapter-pending-text"></span>
+          <button id="btn-retry-all-pending" type="button" class="primary-btn compact" style="flex-shrink:0;">一键补画全部</button>
+        </div>
+      </div>
+      <div id="chapter-body" class="chapter-body"></div>
+      <div class="chapter-end-nav">
+        <button id="btn-end-prev" class="outline-btn">上一章</button>
+        <button id="btn-end-next" class="outline-btn">下一章</button>
+      </div>
+    </article>
+
+    <footer class="reader-bottombar">
+      <button id="btn-prev-ch" class="nav-btn">上一章</button>
+      <button id="btn-open-toc" class="nav-btn">目录</button>
+      <button id="btn-next-ch" class="nav-btn">下一章</button>
+    </footer>
+  </div>
+
+  <!-- 目录抽屉 -->
+  <div id="drawer-toc" class="drawer-backdrop hidden">
+    <aside class="drawer">
+      <div class="drawer-head">
+        <h3>章节目录</h3>
+        <button class="icon-btn" data-close="drawer-toc">×</button>
+      </div>
+      <div class="drawer-search">
+        <input id="toc-search" type="search" placeholder="搜索章节名..." />
+      </div>
+      <div id="toc-source-actions" class="toc-source-actions hidden">
+        <button id="btn-toc-refresh-src" class="outline-btn" style="flex:1;padding:6px 8px;font-size:12px;">🔄 刷新最新目录</button>
+        <button id="btn-toc-cache-next" class="outline-btn" style="flex:1;padding:6px 8px;font-size:12px;">📥 缓存章节</button>
+      </div>
+      <div id="toc-cache-panel" class="toc-cache-panel hidden">
+        <div class="toc-cache-row">
+          <span>第</span>
+          <input id="toc-cache-start" type="number" min="1" step="1" value="1" />
+          <span>到</span>
+          <input id="toc-cache-end" type="number" min="1" step="1" value="10" />
+          <span>章</span>
+          <span id="toc-cache-total" style="margin-left:auto;font-size:11px;"></span>
+        </div>
+        <div class="toc-cache-presets">
+          <button type="button" class="toc-cache-preset" data-cache-preset="10">后续 10 章</button>
+          <button type="button" class="toc-cache-preset" data-cache-preset="30">后续 30 章</button>
+          <button type="button" class="toc-cache-preset" data-cache-preset="50">后续 50 章</button>
+          <button type="button" class="toc-cache-preset" data-cache-preset="all">缓存全部</button>
+        </div>
+        <div class="toc-cache-footer">
+          <span id="toc-cache-status" class="toc-cache-status">可自定义起止章节（按目录序号）</span>
+          <button id="btn-toc-cache-run" type="button" class="primary-btn" style="padding:5px 12px;font-size:12px;flex-shrink:0;">开始缓存</button>
+        </div>
+      </div>
+      <div id="toc-list" class="toc-list"></div>
+    </aside>
+  </div>
+
+  <!-- 设置抽屉（排版 + 智绘姬实时联动） -->
+  <div id="drawer-settings" class="drawer-backdrop hidden">
+    <aside class="drawer drawer-right">
+      <div class="drawer-head">
+        <h3>阅读与智绘姬联动</h3>
+        <button class="icon-btn" data-close="drawer-settings">×</button>
+      </div>
+      <div class="drawer-body">
+        <section class="setting-group">
+          <h4>阅读主题与排版</h4>
+          <div class="theme-swatches">
+            <button class="swatch" data-theme-pick="paper">素纸</button>
+            <button class="swatch" data-theme-pick="sepia">羊皮</button>
+            <button class="swatch" data-theme-pick="sage">松烟</button>
+            <button class="swatch" data-theme-pick="night">墨夜</button>
+          </div>
+          <div class="range-row">
+            <span>字号 <strong id="val-fontsize">18</strong>px</span>
+            <div class="stepper">
+              <button id="btn-font-dec" class="mini-btn">A-</button>
+              <button id="btn-font-inc" class="mini-btn">A+</button>
+            </div>
+          </div>
+          <div class="range-row">
+            <span>行距 <strong id="val-lineheight">1.85</strong></span>
+            <div class="stepper">
+              <button id="btn-lh-dec" class="mini-btn">－</button>
+              <button id="btn-lh-inc" class="mini-btn">＋</button>
+            </div>
+          </div>
+          <label class="field" style="margin-top:10px;">
+            <span>阅读字体</span>
+            <select id="cfg-fontFamily">
+              <option value="system">手机系统字体（默认）</option>
+              <option value="serif">系统宋体 / 衬线</option>
+              <option value="kaiti">楷体（书卷风）</option>
+              <option value="fangsong">仿宋（古籍风）</option>
+              <option value="noto-serif">思源宋体（在线字体）</option>
+              <option value="noto-sans">思源黑体（在线字体）</option>
+              <option value="lxgw-wenkai">霞鹜文楷（在线字体·网文推荐）</option>
+              <option value="zcool-xiaowei">站酷小薇体（在线字体·轻文艺）</option>
+              <option value="mono">等宽字体</option>
+            </select>
+          </label>
+          <div id="font-preview-box" style="margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);font-size:14px;line-height:1.6;color:var(--ink);">字体预览：清风徐来，水波不兴 · ABC 123</div>
+        </section>
+
+        <section class="setting-group">
+          <div class="group-head-row">
+            <h4>酒馆智绘姬实时同步</h4>
+            <button id="btn-refresh-st" class="text-btn">立即刷新</button>
+          </div>
+          <div id="st-live-card" class="st-live-card">正在读取...</div>
+          <p class="hint">所有接口、Key 与工作流均只读同步自酒馆，调整参数直接去酒馆智绘姬里修改即可。</p>
+        </section>
+
+        <section class="setting-group">
+          <h4>临时覆盖（默认跟随酒馆）</h4>
+          <label class="field">
+            <span>生图后端</span>
+            <select id="cfg-mode">
+              <option value="follow">跟随酒馆当前配置</option>
+              <option value="novelai">NovelAI</option>
+              <option value="comfyui">ComfyUI</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>生图上下文预设</span>
+            <select id="cfg-contextProfile"></select>
+          </label>
+          <label class="field">
+            <span>LLM 接口档案</span>
+            <select id="cfg-llmProfile"></select>
+          </label>
+          <label class="field">
+            <span>画风预设（yushe）</span>
+            <select id="cfg-yushe"></select>
+          </label>
+          <label class="field">
+            <span>ComfyUI 工作流</span>
+            <select id="cfg-worker"></select>
+          </label>
+          <label class="field">
+            <span>历史前文章数（上下文楼层）</span>
+            <input id="cfg-historyDepth" type="number" min="0" max="10" placeholder="留空则跟随酒馆设置" />
+          </label>
+          <label class="field">
+            <span>超长章自动拆楼阈值（字，0 = 不拆）</span>
+            <input id="cfg-maxFloorChars" type="number" min="0" max="200000" step="500" placeholder="0 = 不拆楼，例如填 8000" />
+          </label>
+          <button type="button" id="btn-split-long-chapters" class="outline-btn" style="width:100%;margin-top:-2px;margin-bottom:10px;font-size:12px;">✂️ 按此字数将本书超长章切分为独立小章</button>
+          <label class="checkbox-field">
+            <input id="cfg-useStCharacters" type="checkbox" />
+            <span>同时注入酒馆智绘姬全局角色库</span>
+          </label>
+        </section>
+
+        <section class="setting-group">
+          <h4>🧬 角色 DNA 档案库联动</h4>
+          <div id="dna-sync-status" class="hint" style="margin-bottom:8px;">正在检测 st-chatu8-dna 扩展...</div>
+          <label class="checkbox-field" style="margin-top:0;margin-bottom:10px;">
+            <input id="cfg-dnaEnabled" type="checkbox" />
+            <span>分镜前自动按本章正文注入角色 DNA 档案</span>
+          </label>
+          <label class="field">
+            <span>DNA 提取预设</span>
+            <select id="cfg-dnaPreset">
+              <option value="follow">跟随 DNA 插件</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>读取的 DNA 档案作用域</span>
+            <select id="cfg-dnaScope">
+              <option value="all">合并全部档案库（默认）</option>
+            </select>
+          </label>
+          <label class="checkbox-field" style="margin-top:0;margin-bottom:10px;">
+            <input id="cfg-dnaAutoExtract" type="checkbox" />
+            <span>每章分镜前自动提取/更新本书 DNA 档案（已提取章节跳过）</span>
+          </label>
+          <label id="wrap-dnaExtractEvery" class="field" style="margin-top:0;margin-bottom:10px;">
+            <span>单次合并提取章数：<strong id="cfg-dnaExtractEvery-val">每次 1 章（逐章提取）</strong></span>
+            <input id="cfg-dnaExtractEvery" type="range" min="1" max="20" step="1" value="1" style="width:100%;accent-color:var(--accent);" />
+          </label>
+          <label class="checkbox-field" style="margin-top:0;margin-bottom:10px;">
+            <input id="cfg-dnaOutfitWardrobe" type="checkbox" />
+            <span>👗 多章服装衣柜（批量提取换装自动收录多套精细服装，画图按剧情切换）</span>
+          </label>
+          <label class="checkbox-field" style="margin-top:0;margin-bottom:10px;">
+            <input id="cfg-dnaUseRanobe" type="checkbox" />
+            <span>同时检索同人资料库（ranobe / 内置库）</span>
+          </label>
+          <div id="dna-book-scope-hint" class="hint" style="margin-bottom:8px;">当前书籍独立保存专属 DNA 档案（不混用酒馆角色卡），并按本书独立记住上方选项。</div>
+          <button id="btn-settings-open-dna" class="outline-btn" style="width:100%;">🧬 打开角色 DNA 档案库面板</button>
+        </section>
+
+        <section class="setting-group">
+          <h4>TXT 分章方式</h4>
+          <label class="field">
+            <span>导入分章规则</span>
+            <select id="cfg-splitMode">
+              <option value="auto">按章节标题（无标题不限字数算一章）</option>
+              <option value="single">整本强制算一章（不论多少字）</option>
+              <option value="byChars">按自定义字数分章</option>
+            </select>
+          </label>
+          <label id="wrap-splitChars" class="field hidden">
+            <span>每章目标字数（按自然段切分，不截断句子）</span>
+            <input id="cfg-splitChars" type="number" min="500" max="50000" step="500" value="3000" />
+          </label>
+          <button id="btn-resplit-book" class="outline-btn" style="width:100%;margin-top:4px;">按此规则重新切分当前书籍</button>
+        </section>
+
+
+      </div>
+    </aside>
+  </div>
+
+  <!-- 双击呼出：智绘快捷菜单（本章配图 + 角色/服装设计） -->
+  <div id="modal-illustrate" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-tabs">
+          <button id="tab-ill-mode" class="modal-tab active" data-dbl-tab="illustrate">本章配图</button>
+          <button id="tab-design-mode" class="modal-tab" data-dbl-tab="design">角色/服装设计</button>
+        </div>
+        <button class="icon-btn" data-close="modal-illustrate">×</button>
+      </div>
+
+      <!-- Tab 1: 本章配图 -->
+      <div id="panel-dbl-illustrate">
+        <div class="modal-body">
+          <label class="field">
+            <span>附加画面需求（可选，对应 <code>{{用户需求}}</code>）</span>
+            <textarea id="ill-user-demand" rows="2" placeholder="例如：多画古风建筑远景、突出女主特写..."></textarea>
+          </label>
+          <label class="field">
+            <span>连续生成章数（从本章起算，填 1 仅画本章；后续已有图章节自动跳过）</span>
+            <input id="ill-chapter-count" type="number" min="1" max="999" step="1" value="1" placeholder="如：1、3、5、10" />
+          </label>
+          <label class="field">
+            <span>分镜 LLM 并发数（1=串行接力账本；2~5=提完本批 DNA 后多章并发分镜）</span>
+            <input id="ill-llm-concurrency" type="number" min="1" max="5" step="1" value="1" placeholder="1~5" />
+          </label>
+          <label class="checkbox-field">
+            <input id="ill-clear-existing" type="checkbox" />
+            <span>清空本章已有插图后重新生成</span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button class="outline-btn" data-close="modal-illustrate">取消</button>
+          <button id="btn-confirm-illustrate" class="primary-btn">开始配图</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: 角色/服装设计 -->
+      <div id="panel-dbl-design" class="hidden">
+        <div class="modal-body">
+          <label class="field">
+            <span>设计需求（可选，对应 <code>{{用户需求}}</code>）</span>
+            <textarea id="design-user-demand" rows="2" placeholder="例如：只设计本章新出场的角色和服装、服装偏古风道袍..."></textarea>
+          </label>
+          <div id="design-result-box" class="design-result-box hidden"></div>
+        </div>
+        <div class="modal-foot">
+          <button id="btn-goto-charlib" class="outline-btn">查看角色库</button>
+          <button id="btn-confirm-design" class="primary-btn">开始设计</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 本书角色设定弹窗 -->
+  <div id="modal-chars" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>本书角色外貌表</h3>
+        <button class="icon-btn" data-close="modal-chars">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="char-toolbar">
+          <button id="btn-add-char" class="outline-btn">＋ 手动添加角色</button>
+          <button id="btn-extract-ch-dna" class="outline-btn">🧬 提取本章 DNA</button>
+          <button id="btn-export-book-dna" class="outline-btn">导出本书 DNA</button>
+          <button id="btn-open-dna-panel" class="outline-btn">打开原版 DNA 面板</button>
+        </div>
+        <div id="char-list" class="char-list"></div>
+        <div id="rename-char-section" class="outfit-section" style="margin-bottom:14px;">
+          <h4 class="sub-sec-title">✏️ 角色改名 / 替换成自己的名字</h4>
+          <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);">
+            <select id="rename-char-pick" style="width:100%;">
+              <option value="">— 从本书已有角色中快速选择（也可下方手动输入）—</option>
+            </select>
+            <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;">
+              <input id="rename-from" type="text" placeholder="原角色名（如：叶凡）" />
+              <span style="opacity:.65;font-size:13px;">→</span>
+              <input id="rename-to" type="text" placeholder="换成我的名字" />
+            </div>
+            <div id="rename-preview-hint" class="hint" style="margin:0;">输入原角色名后将自动统计全书出现次数。</div>
+            <label class="checkbox-field" style="margin:0;">
+              <input id="rename-sync-dna" type="checkbox" checked />
+              <span>同步更新本书 DNA 档案、角色表与已有插图锚点</span>
+            </label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btn-apply-rename" class="primary-btn" style="flex:1;min-width:110px;">全书替换</button>
+              <button id="btn-undo-rename" class="outline-btn hidden" style="flex:1;min-width:110px;">↩️ 撤销上次替换</button>
+            </div>
+          </div>
+        </div>
+        <div id="book-dna-section" class="outfit-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+            <h4 class="sub-sec-title" style="margin:0;">🧬 本书独立 DNA 档案 <small style="opacity:.6">v{{APP_VERSION}}-衣柜分支</small>（<span id="book-dna-count">0</span> 人）</h4>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-dna-new" class="outline-btn" style="padding:4px 9px;font-size:12px;">＋ 新建 DNA</button>
+              <button type="button" id="btn-dna-import" class="outline-btn" style="padding:4px 9px;font-size:12px;">导入 JSON</button>
+              <input id="input-dna-import-file" type="file" accept=".json,application/json" class="hidden" />
+              <button type="button" id="btn-dna-toggle-merge" class="outline-btn" style="padding:4px 9px;font-size:12px;">🔀 合并重复</button>
+              <button type="button" id="btn-dna-toggle-tools" class="outline-btn" style="padding:4px 9px;font-size:12px;">⚙️ 字段锁 / 发送 / 禁词</button>
+            </div>
+          </div>
+          <div id="dna-merge-bar" class="hidden" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);margin-bottom:8px;display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:12px;color:var(--ink-muted);">把重复角色合并入目标角色（源角色的姓名和别称会自动并入目标「别称」栏，目标会先存历史快照）：</div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <select id="dna-merge-src" style="flex:1;min-width:120px;font-size:12px;"></select>
+              <span style="font-size:12px;">→ 合并入 →</span>
+              <select id="dna-merge-dst" style="flex:1;min-width:120px;font-size:12px;"></select>
+              <button type="button" id="btn-dna-merge-exec" class="primary-btn" style="padding:5px 12px;font-size:12px;">确认合并</button>
+            </div>
+          </div>
+          <input id="dna-search-input" type="text" placeholder="🔍 搜索角色名、别称（如：王老师）或外貌特征..." style="width:100%;margin-bottom:8px;" />
+          <div id="dna-advanced-tools" class="hidden" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);margin-bottom:10px;display:flex;flex-direction:column;gap:10px;">
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <strong style="font-size:12.5px;">🔒 字段锁（锁住的字段 AI 更新时绝不覆盖）</strong>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="btn-flock-appear" class="text-btn" style="font-size:12px;">只锁外貌放开换装</button>
+                  <button type="button" id="btn-flock-clear" class="text-btn" style="font-size:12px;">全部解锁</button>
+                </div>
+              </div>
+              <div id="dna-field-locks-grid" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <strong style="font-size:12.5px;">📤 生图发送字段（取消勾选可省生图 Token）</strong>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="btn-sfield-compact" class="text-btn" style="font-size:12px;">精简模式</button>
+                  <button type="button" id="btn-sfield-all" class="text-btn" style="font-size:12px;">全选</button>
+                </div>
+              </div>
+              <div id="dna-send-fields-grid" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <strong id="dna-ban-title" style="font-size:12.5px;">🚫 别称泛称禁词（实时同步 DNA 插件 + 本书追加）</strong>
+                <button type="button" id="btn-ban-reset" class="text-btn" style="font-size:12px;">清空本书追加</button>
+              </div>
+              <textarea id="dna-alias-ban-input" rows="2" style="width:100%;font-size:12px;" placeholder="仅填写本书额外追加的禁词，用顿号或逗号隔开（全局词库已实时同步 DNA 插件）"></textarea>
+              <button type="button" id="btn-ban-save" class="outline-btn" style="margin-top:4px;padding:4px 10px;font-size:12px;">保存本书追加禁词</button>
+            </div>
+          </div>
+          <div id="book-dna-list" class="char-list"></div>
+        </div>
+        <div id="outfit-section" class="outfit-section hidden">
+          <h4 class="sub-sec-title">已设计服装库</h4>
+          <div id="outfit-list" class="char-list"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-chars">关闭</button>
+        <button id="btn-save-chars" class="primary-btn">保存角色表</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑/新建单个角色 DNA 弹窗 -->
+  <div id="modal-dna-edit" class="modal-backdrop hidden" style="z-index:1200;">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="dna-edit-modal-title">✏️ 编辑角色 DNA 档案</h3>
+        <button class="icon-btn" data-close="modal-dna-edit">×</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div id="dna-edit-history-bar" class="hidden" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <span style="font-size:12.5px;">📜 发现历史快照：</span>
+          <div style="display:flex;gap:6px;flex:1;min-width:180px;">
+            <select id="dna-edit-history-sel" style="flex:1;font-size:12px;"></select>
+            <button type="button" id="btn-dna-edit-restore" class="outline-btn" style="padding:4px 10px;font-size:12px;">↩️ 恢复此版本</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="dna-edit-tab-fields" class="modal-tab active" style="padding:4px 10px;font-size:12px;">📋 分字段编辑</button>
+          <button type="button" id="dna-edit-tab-raw" class="modal-tab" style="padding:4px 10px;font-size:12px;">📝 整段文本 / JSON</button>
+        </div>
+        <div id="dna-edit-fields-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <div id="dna-edit-raw-box" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="hint" style="margin:0;font-size:12px;">支持「字段名：内容」逐行编辑，或直接粘贴单个角色 JSON 对象，保存时自动解析回各字段。</div>
+          <textarea id="dna-edit-raw-text" rows="12" style="width:100%;font-family:var(--font-mono,monospace);font-size:12.5px;line-height:1.55;" placeholder="姓名：...&#10;别称：...&#10;外貌特征：..."></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-dna-edit">取消</button>
+        <button id="btn-dna-edit-save" class="primary-btn">保存 DNA 档案</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 查看 / 编辑衣柜套装弹窗 -->
+  <div id="modal-wardrobe-edit" class="modal-backdrop hidden" style="z-index:1210;">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="wardrobe-edit-modal-title">👗 查看 / 编辑衣柜套装</h3>
+        <button class="icon-btn" data-close="modal-wardrobe-edit">×</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:grid;grid-template-columns:1fr 140px;gap:8px;">
+          <label class="field" style="margin:0;">
+            <span style="font-size:12.5px;">套装名 *</span>
+            <input id="wardrobe-edit-label" type="text" placeholder="如：红色透明纱衣情趣装" />
+          </label>
+          <label class="field" style="margin:0;">
+            <span style="font-size:12.5px;">适用章节（1起）</span>
+            <input id="wardrobe-edit-chapters" type="text" placeholder="如：1 或 1,2 或 1-3" />
+          </label>
+        </div>
+        <label class="field" style="margin:0;">
+          <span style="font-size:12.5px;">触发关键词（顿号或逗号分隔，正文命中即优先切换此套）</span>
+          <input id="wardrobe-edit-keywords" type="text" placeholder="如：红纱衣、露乳胸罩、丁字裤" />
+        </label>
+        <div id="wardrobe-edit-fields-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <button type="button" id="btn-wardrobe-edit-del" class="outline-btn danger hidden">🗑️ 删除此套装</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button class="outline-btn" data-close="modal-wardrobe-edit">取消</button>
+          <button id="btn-wardrobe-edit-save" class="primary-btn">💾 保存套装</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑小说章节正文弹窗 -->
+  <div id="modal-edit-chapter" class="modal-backdrop hidden" style="z-index:1150;">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>✏️ 编辑本章小说正文</h3>
+        <button class="icon-btn" data-close="modal-edit-chapter">×</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <label class="field" style="margin:0;">
+          <span style="font-size:12.5px;">章节标题</span>
+          <input id="edit-ch-title" type="text" placeholder="输入章节标题" />
+        </label>
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <span id="edit-ch-stats" class="hint" style="margin:0;font-size:12px;">0 段 · 0 字</span>
+          <button type="button" id="btn-edit-ch-format" class="outline-btn" style="padding:3px 9px;font-size:12px;">🧹 整理空行与段首空格</button>
+        </div>
+        <div id="edit-ch-search-bar" class="edit-ch-search-row">
+          <input id="edit-ch-search" type="search" placeholder="🔍 搜索关键字定位段落（回车跳下一处）" autocomplete="off" />
+          <span id="edit-ch-search-count" class="edit-ch-search-count"></span>
+          <div class="edit-ch-search-btns">
+            <button type="button" id="btn-edit-ch-prev" class="outline-btn" title="上一处 (Shift+Enter)">▲</button>
+            <button type="button" id="btn-edit-ch-next" class="outline-btn" title="下一处 (Enter)">▼</button>
+          </div>
+        </div>
+        <textarea id="edit-ch-body" rows="16" style="width:100%;font-size:14px;line-height:1.75;resize:vertical;" placeholder="每行一段正文..."></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-edit-chapter">取消</button>
+        <button id="btn-edit-ch-save" class="primary-btn">保存正文修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 本书插图画廊预览弹窗 -->
+  <div id="modal-gallery" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="gallery-modal-title">本书插图画廊</h3>
+        <button class="icon-btn" data-close="modal-gallery">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="gallery-toolbar">
+          <div class="modal-tabs">
+            <button id="gal-tab-all" class="modal-tab active" data-gal-scope="all">🖼️ 全部图片</button>
+            <button id="gal-tab-chapters" class="modal-tab" data-gal-scope="chapters">🗂️ 分章画廊</button>
+            <button id="gal-tab-queue" class="modal-tab" data-gal-scope="queue">⏳ 生图队列</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="gal-ch-filter" class="gal-ch-select" title="按章节筛选"></select>
+            <span id="gallery-count-hint" class="hint" style="margin:0;"></span>
+            <button type="button" id="btn-clear-ch-imgs" class="outline-btn" style="padding:4px 10px;font-size:12px;color:#d97757;border-color:rgba(217,119,87,.45);">🗑️ 清空本章图片</button>
+            <button type="button" id="btn-clear-all-book-imgs" class="outline-btn" style="padding:4px 10px;font-size:12px;color:#e06c75;border-color:rgba(224,108,117,.45);">🗑️ 清空本书所有图片</button>
+          </div>
+        </div>
+        <div id="gallery-grid" class="gallery-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 大图灯箱与提示词重绘弹窗 -->
+  <div id="modal-lightbox" class="modal-backdrop hidden" style="z-index:1100;">
+    <div class="modal modal-lg lightbox-modal">
+      <div class="modal-head">
+        <h3 id="lb-title">插图预览</h3>
+        <button class="icon-btn" data-close="modal-lightbox">×</button>
+      </div>
+      <div class="modal-body lightbox-body">
+        <div id="lb-img-wrap" class="lb-img-wrap">
+          <img id="lb-img" alt="插图大图" />
+          <span class="lb-fs-badge">点击全屏</span>
+        </div>
+        <div id="lb-ver-bar" class="lb-ver-bar hidden">
+          <button id="btn-lb-ver-prev" class="outline-btn" style="padding:4px 10px;font-size:12px;">‹ 上一版</button>
+          <span id="lb-ver-label" class="stat-chip">1 / 1</span>
+          <button id="btn-lb-ver-next" class="outline-btn" style="padding:4px 10px;font-size:12px;">下一版 ›</button>
+          <button id="btn-lb-ver-del" class="outline-btn danger" style="padding:4px 10px;font-size:12px;">删除当前版</button>
+        </div>
+        <div id="lb-meta" class="lb-meta"></div>
+        <details class="lb-prompt-box">
+          <summary>查看 / 修改提示词并重绘</summary>
+          <textarea id="lb-prompt-edit" rows="4"></textarea>
+          <div id="lb-size-row" class="lb-size-row">
+            <select id="lb-size-preset" title="重绘尺寸预设">
+              <option value="follow">跟随原图尺寸</option>
+              <option value="832x1216">竖图 832×1216</option>
+              <option value="1216x832">横图 1216×832</option>
+              <option value="1024x1024">方图 1024×1024</option>
+              <option value="1024x1536">大竖图 1024×1536</option>
+              <option value="1536x1024">大横图 1536×1024</option>
+              <option value="1344x768">宽屏 1344×768</option>
+              <option value="768x1344">竖屏 768×1344</option>
+              <option value="custom">自定义尺寸</option>
+            </select>
+            <div class="lb-size-inputs">
+              <input id="lb-width-override" type="number" min="256" max="2048" step="64" placeholder="宽" title="重绘宽度（自动按64对齐）" />
+              <span class="lb-size-sep">×</span>
+              <input id="lb-height-override" type="number" min="256" max="2048" step="64" placeholder="高" title="重绘高度（自动按64对齐）" />
+              <button type="button" id="btn-lb-size-swap" class="outline-btn" title="宽高互换（横竖切换）">⇄</button>
+            </div>
+          </div>
+          <div class="lb-actions">
+            <select id="lb-backend-override">
+              <option value="follow">按当前默认后端重画</option>
+              <option value="novelai">改用 NovelAI 重画</option>
+              <option value="comfyui">改用 ComfyUI 重画</option>
+            </select>
+            <button id="btn-lb-regen" class="primary-btn compact">重画此图</button>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-lb-jump" class="outline-btn hidden">跳至该章</button>
+        <button id="btn-lb-delete" class="outline-btn danger">删除插图</button>
+        <a id="btn-lb-download" class="outline-btn" download>下载原图</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全屏沉浸看图（支持左右滑动切换重画版本） -->
+  <div id="modal-img-fullscreen" class="img-fullscreen-backdrop hidden">
+    <div class="img-fs-top">
+      <span id="fs-ver-label" class="img-fs-pill">1 / 1</span>
+      <button id="btn-fs-close" class="img-fs-close" title="退出全屏">×</button>
+    </div>
+    <button id="btn-fs-prev" class="img-fs-nav prev hidden" title="上一版">‹</button>
+    <img id="fs-img" class="img-fs-img" alt="全屏预览" />
+    <button id="btn-fs-next" class="img-fs-nav next hidden" title="下一版">›</button>
+    <div id="fs-hint" class="img-fs-hint">点击退出全屏</div>
+  </div>
+
+  <!-- 导入书源（粘贴 JSON 或 URL）弹窗 -->
+  <div id="modal-src-import" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>导入 Legado 3.0 书源</h3>
+        <button class="icon-btn" data-close="modal-src-import">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>方式 A：输入在线书源 JSON 网址（通过酒馆代理拉取）</span>
+          <div style="display:flex;gap:8px;">
+            <input id="src-import-url" type="url" placeholder="https://.../bookSource.json" style="flex:1;" />
+            <button id="btn-src-fetch-url" class="outline-btn" style="flex-shrink:0;">拉取</button>
+          </div>
+        </label>
+        <label class="field" style="margin-top:10px;">
+          <span>方式 B：直接粘贴开源阅读书源 JSON（单条对象或数组）</span>
+          <textarea id="src-import-text" rows="8" placeholder='[{"bookSourceName":"示例书源","bookSourceUrl":"https://...","searchUrl":"...","ruleSearch":{...},"ruleToc":{...},"ruleContent":{...}}]' style="font-family:monospace;font-size:12px;"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-src-import">取消</button>
+        <button id="btn-src-import-confirm" class="primary-btn">确认导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑单条书源 JSON 弹窗 -->
+  <div id="modal-src-edit" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="src-edit-title">编辑书源 JSON</h3>
+        <button class="icon-btn" data-close="modal-src-edit">×</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="src-edit-json" rows="14" style="width:100%;font-family:monospace;font-size:12px;"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-src-edit">取消</button>
+        <button id="btn-src-edit-save" class="primary-btn">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 从本书画廊选择封面弹窗 -->
+  <div id="modal-cover-picker" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="cover-picker-title">从本书画廊选择封面</h3>
+        <button class="icon-btn" data-close="modal-cover-picker">×</button>
+      </div>
+      <div class="modal-body" style="max-height:72vh;overflow-y:auto;">
+        <div id="cover-picker-grid" class="cover-picker-grid"></div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;">
+        <button id="btn-cover-picker-reset" type="button" class="outline-btn">恢复默认封面</button>
+        <button class="outline-btn" data-close="modal-cover-picker">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 书源账号登录与配置弹窗（Legado loginUi） -->
+  <div id="modal-src-login" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="src-login-title">书源登录与设置</h3>
+        <button class="icon-btn" data-close="modal-src-login">×</button>
+      </div>
+      <div class="modal-body" style="max-height:72vh;overflow-y:auto;">
+        <div id="src-login-form" class="src-login-grid"></div>
+        <div id="src-login-captcha-box" class="src-login-captcha hidden">
+          <div style="font-size:12px;font-weight:600;color:var(--accent);">请输入图片验证码以完成登录</div>
+          <div class="src-login-captcha-row">
+            <img id="src-login-captcha-img" alt="验证码" />
+            <input id="src-login-captcha-input" type="text" placeholder="输入验证码..." autocomplete="off" />
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button id="btn-src-login-captcha-refresh" type="button" class="outline-btn" style="padding:5px 10px;font-size:12px;">换一张</button>
+            <button id="btn-src-login-captcha-submit" type="button" class="primary-btn" style="padding:5px 14px;font-size:12px;">确认提交</button>
+          </div>
+        </div>
+        <div id="src-login-log" class="src-login-log hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-src-login">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 在线书籍详情与目录预览弹窗 -->
+  <div id="modal-src-book" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="src-book-modal-title">书籍详情</h3>
+        <button class="icon-btn" data-close="modal-src-book">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="src-detail-head">
+          <div id="src-detail-cover" class="src-detail-cover"></div>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
+            <h3 id="src-detail-name" style="margin:0;font-size:17px;"></h3>
+            <div id="src-detail-meta" class="src-book-meta"></div>
+            <div id="src-detail-status" class="hint" style="margin:0;"></div>
+          </div>
+        </div>
+        <div id="src-detail-intro" class="src-detail-intro">正在加载详情与目录...</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <strong id="src-detail-toc-count" style="font-size:13px;">目录（加载中...）</strong>
+          <button id="btn-src-toc-reverse" class="src-mini-btn">倒序</button>
+        </div>
+        <div id="src-detail-toc" class="src-toc-preview"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-src-book">关闭</button>
+        <button id="btn-src-add-shelf" class="primary-btn" disabled>＋ 加入书架并阅读</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 书籍管理弹窗 -->
+  <div id="modal-book-sheet" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="book-sheet-title">管理书籍</h3>
+        <button class="icon-btn" data-close="modal-book-sheet">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="book-sheet-actions">
+          <button id="btn-sheet-pin" class="book-sheet-btn">📌 置顶到书架最前</button>
+          <button id="btn-sheet-rename" class="book-sheet-btn">✏️ 重命名书籍</button>
+          <button id="btn-sheet-cover" class="book-sheet-btn">🖼️ 从本书画廊选择封面</button>
+          <button id="btn-sheet-epub" class="book-sheet-btn">📦 导出图文 EPUB 电子书</button>
+          <button id="btn-sheet-del" class="book-sheet-btn danger">🗑️ 删除这本书及所有插图</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出标准图文 EPUB 电子书弹窗 -->
+  <div id="modal-epub-export" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="epub-modal-title">📦 导出图文 EPUB 电子书</h3>
+        <button class="icon-btn" data-close="modal-epub-export">×</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="font-size:12px;color:var(--ink-muted);" id="epub-book-summary"></div>
+        <div class="toc-cache-row" style="font-size:13px;">
+          <span>导出范围：第</span>
+          <input id="epub-start-ch" type="number" min="1" step="1" value="1" />
+          <span>到</span>
+          <input id="epub-end-ch" type="number" min="1" step="1" value="1" />
+          <span>章</span>
+        </div>
+        <label class="field">
+          <span>插图压缩格式</span>
+          <select id="epub-img-format">
+            <option value="jpeg" selected>JPEG 高清压缩（推荐，兼容所有阅读器且省体积）</option>
+            <option value="png">PNG 原图无损（体积较大）</option>
+          </select>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input id="epub-include-caption" type="checkbox" checked />
+          <span>保留插图下方场景标题说明</span>
+        </label>
+        <div id="epub-progress-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <div style="height:6px;border-radius:999px;background:var(--surface-2);overflow:hidden;">
+            <div id="epub-progress-fill" style="height:100%;width:0%;background:var(--accent);transition:width 0.15s;"></div>
+          </div>
+          <div id="epub-progress-text" style="font-size:12px;color:var(--ink-muted);">准备打包...</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="outline-btn" data-close="modal-epub-export">取消</button>
+        <button id="btn-epub-do-export" type="button" class="primary-btn">开始导出 .epub</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script>
+{{INLINE_SCRIPTS}}
+</script>
+</body>
+</html>

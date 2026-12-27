@@ -1,0 +1,16 @@
+# Build scratch & preview
+dist/
+__pycache__/
+*.pyc
+*.pyo
+*.bak
+*.tmp
+.DS_Store
+
+# Never commit personal configs, secrets, tokens, or novels
+*.env
+.env*
+*secret*
+*token*
+*.txt
+*.epub

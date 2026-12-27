@@ -1,0 +1,27 @@
+{
+  "version": "2.10.22",
+  "hostScriptVersion": "1.7",
+  "scriptMeta": {
+    "type": "script",
+    "enabled": false,
+    "name": "智绘小说阅读器（衣柜分支）",
+    "id": "9d7c3e41-8a2b-4f6c-9e1d-2b5a8c4e7f10",
+    "info": "# 智绘小说阅读器（衣柜实验分支 v{{APP_VERSION}}）\n\n- 基于 v2.9.5 / v2.10.0 独立分出的衣柜增强分支，与原版共存互不覆盖。\n- 支持「多章服装衣柜」：兼容 V3 与 V4（17 槽位）全套服装归档、换装双向入柜与按章/关键词智能切换。\n- v{{APP_VERSION}} 全面修复阅读进度清零、衣柜槽位丢失与旧装反劫持、NAI V3 丢人物、单卡重画丢 V4 分区、书源 POST 搜书与 @js 安全沙箱隔离等全部已知问题。",
+    "button": {
+      "enabled": false,
+      "buttons": []
+    },
+    "data": {},
+    "export_with": {
+      "data": true,
+      "button": true
+    }
+  },
+  "outputJson": "../智绘小说阅读器_衣柜分支_v{{APP_VERSION}}.json",
+  "ota": {
+    "repo": "zhengchuyu0032-ui/empty-repo",
+    "branch": "main",
+    "changelog": "新增打开酒馆自动静默热更新（多节点 CDN + 本地缓存）、分镜 LLM 并发数设置（1~5）与 DNA 倒序补提防覆盖"
+  },
+  "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
+}
