@@ -149,10 +149,11 @@ async function runPreloadLlmWorker() {
           for (const r of retryCards) {
             const alreadyQueued = preloadMgr.imgQueue.some((q) => q && q.bookId === bookId && q.chapterIdx === chapterIdx && q.illId === r.id);
             if (!alreadyQueued) {
-              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id });
+              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id, paragraphIndex: Number(r.paragraphIndex) || 0 });
               setLiveImgStatus(bookId, chapterIdx, r.id, 'queued');
             }
           }
+          preloadMgr.imgQueue.sort((a, b) => (a.chapterIdx - b.chapterIdx) || ((a.paragraphIndex || 0) - (b.paragraphIndex || 0)));
           if (!preloadMgr.imgRunning && preloadMgr.imgQueue.length > 0) runPreloadImgWorker();
         }
         return;
@@ -247,10 +248,11 @@ async function runPreloadLlmWorker() {
           for (const r of unfinished) {
             const alreadyQueued = preloadMgr.imgQueue.some((q) => q && q.bookId === bookId && q.chapterIdx === chapterIdx && q.illId === r.id);
             if (!alreadyQueued) {
-              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id });
+              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id, paragraphIndex: Number(r.paragraphIndex) || 0 });
               setLiveImgStatus(bookId, chapterIdx, r.id, 'queued');
             }
           }
+          preloadMgr.imgQueue.sort((a, b) => (a.chapterIdx - b.chapterIdx) || ((a.paragraphIndex || 0) - (b.paragraphIndex || 0)));
           if (!preloadMgr.imgRunning && preloadMgr.imgQueue.length > 0) runPreloadImgWorker();
           rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
           continue;
@@ -336,9 +338,10 @@ async function runPreloadLlmWorker() {
             }
 
             for (const r of recs) {
-              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id });
+              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id, paragraphIndex: Number(r.paragraphIndex) || 0 });
               setLiveImgStatus(bookId, chapterIdx, r.id, 'queued');
             }
+            preloadMgr.imgQueue.sort((a, b) => (a.chapterIdx - b.chapterIdx) || ((a.paragraphIndex || 0) - (b.paragraphIndex || 0)));
             if (!preloadMgr.imgRunning && preloadMgr.imgQueue.length > 0) {
               runPreloadImgWorker();
             }

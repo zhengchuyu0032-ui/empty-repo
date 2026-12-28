@@ -1069,6 +1069,7 @@ async function startChapterIllustration() {
             }
             chImgTotalPlanned += unfinished.length;
             chImgQueue.push(...unfinished);
+            chImgQueue.sort((a, b) => (Number(a?.paragraphIndex) || 0) - (Number(b?.paragraphIndex) || 0));
             await syncLiveChapterUI();
             pumpChapterImages();
           }
@@ -1177,6 +1178,7 @@ async function startChapterIllustration() {
         await syncLiveChapterUI();
         chImgTotalPlanned += batchRecs.length;
         chImgQueue.push(...batchRecs);
+        chImgQueue.sort((a, b) => (Number(a?.paragraphIndex) || 0) - (Number(b?.paragraphIndex) || 0));
         pumpChapterImages();
       });
     };

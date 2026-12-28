@@ -1,5 +1,5 @@
 {
-  "version": "2.10.24",
+  "version": "2.10.25",
   "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "修复 jsDelivr 缓存导致版本清单延迟（并发竞速取最高版本 + 发布自动刷新 CDN 缓存），含同章拆楼 LLM 并发分镜"
+    "changelog": "生图队列自动按章节与段落顺序优先绘制（同章/跨章并发出分镜时始终从最前段落开始画）"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }
