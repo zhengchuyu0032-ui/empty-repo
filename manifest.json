@@ -1,5 +1,5 @@
 {
-  "version": "2.10.22",
+  "version": "2.10.23",
   "hostScriptVersion": "1.7",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "新增打开酒馆自动静默热更新（多节点 CDN + 本地缓存）、分镜 LLM 并发数设置（1~5）与 DNA 倒序补提防覆盖"
+    "changelog": "新增同章拆楼 LLM 并发分镜（全局共享并发池防限流 + 单章安全落盘与段落排序）"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }

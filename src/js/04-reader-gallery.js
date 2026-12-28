@@ -1043,7 +1043,7 @@ async function startChapterIllustration() {
 
     const plannedFloorSet = new Set(Array.isArray(ch.plannedFloors) ? ch.plannedFloors : []);
     let skippedFloorCount = 0;
-    let notifiedResume = false;
+    const pendingFloorTasks = [];
     for (let fIdx = 0; fIdx < floors.length; fIdx++) {
       if (myAbort.signal.aborted) break;
       const floor = floors[fIdx];
@@ -1079,19 +1079,44 @@ async function startChapterIllustration() {
         }
       }
 
-      if (skippedFloorCount > 0 && !notifiedResume) {
-        notifiedResume = true;
-        showToast('已跳过已规划的 ' + skippedFloorCount + ' 段，从第 ' + (fIdx + 1) + '/' + floors.length + ' 段断点续跑', 3200);
+      pendingFloorTasks.push({
+        fIdx,
+        floor,
+        floorKey,
+        floorText,
+        historySnapshot: trimHistoryText(rollingHistory),
+      });
+      rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
+    }
+
+    if (skippedFloorCount > 0 && pendingFloorTasks.length > 0) {
+      showToast('已跳过已规划的 ' + skippedFloorCount + ' 段，从第 ' + (pendingFloorTasks[0].fIdx + 1) + '/' + floors.length + ' 段断点续跑', 3200);
+    }
+
+    const useFloorConcurrency = llmConcurrency > 1 && pendingFloorTasks.length > 1;
+    let completedFloorCount = 0;
+    let chFloorSaveChain = Promise.resolve();
+    const enqueueFloorSave = (fn) => {
+      const p = chFloorSaveChain.then(fn, fn);
+      chFloorSaveChain = p.then(() => {}, () => {});
+      return p;
+    };
+
+    const runOneFloorTask = async (task) => {
+      if (myAbort.signal.aborted) return;
+      const { fIdx, floor, floorKey, floorText, historySnapshot } = task;
+      const floorTag = floors.length > 1 ? ('（第 ' + (fIdx + 1) + '/' + floors.length + ' 段）') : '';
+      if (useFloorConcurrency) {
+        bannerText.textContent = '正在并发分镜 (' + completedFloorCount + '/' + pendingFloorTasks.length + ' 段完成 · ' + llmConcurrency + '路) [' + effective.contextProfileName + ']...';
+      } else {
+        bannerText.textContent = '正在调用分镜 LLM' + floorTag + ' [' + effective.contextProfileName + ']...';
       }
 
-      const floorTag = floors.length > 1 ? ('（第 ' + (fIdx + 1) + '/' + floors.length + ' 段）') : '';
-      bannerText.textContent = '正在调用分镜 LLM' + floorTag + ' [' + effective.contextProfileName + ']...';
-
-      const planned = await planFloorIllustrations({
+      const planned = await enqueueLlmPlanSlot(() => planFloorIllustrations({
         book,
         effectiveConfig: effective,
         floorText,
-        historyText: trimHistoryText(rollingHistory),
+        historyText: historySnapshot,
         bookCharacters: book.characters || [],
         bookOutfits: book.outfits || [],
         userDemand,
@@ -1100,18 +1125,19 @@ async function startChapterIllustration() {
         chapterIdx: chIdx,
         dnaSnapshot: chapterDnaSnapshot,
         signal: myAbort.signal,
-      });
+      }), myAbort.signal);
 
-      if (planned.ledger) latestLedger = planned.ledger;
-      ch.ledger = latestLedger;
-      ch.lastLlmRaw = planned.rawOutput;
-
+      if (myAbort.signal.aborted) return;
       const anchored = matchAnchorsToParagraphs(planned.items, floor.paragraphs, floor.startPara);
-      fill.style.width = Math.min(30, 12 + Math.round(((fIdx + 1) / Math.max(1, floors.length)) * 18)) + '%';
-      const dnaHint = planned.dnaMatched?.length ? (' · 已注入 ' + planned.dnaMatched.length + ' 份 DNA') : '';
-      if (planned.dnaMatched?.length) showToast('已自动注入角色 DNA（' + planned.dnaMatched.length + '）：' + planned.dnaMatched.slice(0, 5).join('、'), 3200);
+      completedFloorCount++;
+      fill.style.width = Math.min(30, 12 + Math.round(((skippedFloorCount + completedFloorCount) / Math.max(1, floors.length)) * 18)) + '%';
+      if (useFloorConcurrency) {
+        bannerText.textContent = '正在并发分镜 (' + completedFloorCount + '/' + pendingFloorTasks.length + ' 段完成 · ' + llmConcurrency + '路) [' + effective.contextProfileName + ']...';
+      }
+      if (!useFloorConcurrency && planned.dnaMatched?.length) {
+        showToast('已自动注入角色 DNA（' + planned.dnaMatched.length + '）：' + planned.dnaMatched.slice(0, 5).join('、'), 3200);
+      }
 
-      // 先把本楼规划的所有分镜卡片落盘并立刻推入异步生图队列，不阻塞下一楼 LLM！
       const batchRecs = anchored.map((item) => ({
         id: item.id,
         paragraphIndex: item.paragraphIndex,
@@ -1129,26 +1155,43 @@ async function startChapterIllustration() {
       }));
       if (batchRecs.length === 0) {
         showToast('第 ' + (fIdx + 1) + '/' + floors.length + ' 段分镜未解析出有效插图，未标记为已完成，可直接重试', 4000);
-        rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
-        continue;
+        return;
       }
-      plannedFloorSet.add(floorKey);
-      ch.plannedFloors = Array.from(plannedFloorSet);
-      const freshBeforePush = await getChapter(book.id, chIdx);
-      const mergedIlls = [...(freshBeforePush?.illustrations || currentIlls), ...batchRecs];
-      currentIlls = mergedIlls;
-      ch.illustrations = mergedIlls;
-      await saveChapter(book.id, chIdx, ch);
-      for (const r of batchRecs) {
-        setLiveImgStatus(book.id, chIdx, r.id, 'queued');
+
+      await enqueueFloorSave(async () => {
+        if (myAbort.signal.aborted) return;
+        if (planned.ledger) latestLedger = planned.ledger;
+        ch.ledger = latestLedger;
+        ch.lastLlmRaw = planned.rawOutput;
+        plannedFloorSet.add(floorKey);
+        ch.plannedFloors = Array.from(plannedFloorSet);
+        const freshBeforePush = await getChapter(book.id, chIdx);
+        const mergedIlls = [...(freshBeforePush?.illustrations || currentIlls), ...batchRecs];
+        mergedIlls.sort((a, b) => (Number(a?.paragraphIndex) || 0) - (Number(b?.paragraphIndex) || 0));
+        currentIlls = mergedIlls;
+        ch.illustrations = mergedIlls;
+        await saveChapter(book.id, chIdx, ch);
+        for (const r of batchRecs) {
+          setLiveImgStatus(book.id, chIdx, r.id, 'queued');
+        }
+        await syncLiveChapterUI();
+        chImgTotalPlanned += batchRecs.length;
+        chImgQueue.push(...batchRecs);
+        pumpChapterImages();
+      });
+    };
+
+    if (useFloorConcurrency) {
+      await Promise.all(pendingFloorTasks.map(async (task, idx) => {
+        if (idx > 0) await new Promise((r) => setTimeout(r, Math.min(idx * 200, 1000)));
+        if (myAbort.signal.aborted) return;
+        await runOneFloorTask(task);
+      }));
+    } else {
+      for (const task of pendingFloorTasks) {
+        if (myAbort.signal.aborted) break;
+        await runOneFloorTask(task);
       }
-      await syncLiveChapterUI();
-
-      chImgTotalPlanned += batchRecs.length;
-      chImgQueue.push(...batchRecs);
-      pumpChapterImages();
-
-      rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
     }
 
     chLlmPlanningDone = true;

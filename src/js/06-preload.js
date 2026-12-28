@@ -228,6 +228,7 @@ async function runPreloadLlmWorker() {
       }
 
       refreshLlmBanner();
+      const pendingPreFloors = [];
       for (let fIdx = 0; fIdx < floors.length; fIdx++) {
         if (signal?.aborted) break;
         const floor = floors[fIdx];
@@ -255,15 +256,36 @@ async function runPreloadLlmWorker() {
           continue;
         }
 
-        if (floors.length > 1) {
+        pendingPreFloors.push({
+          fIdx,
+          floor,
+          floorKey,
+          floorText,
+          historySnapshot: trimHistoryText(rollingHistory),
+        });
+        rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
+      }
+
+      const usePreFloorConc = MAX_CONCURRENT_LLM > 1 && pendingPreFloors.length > 1;
+      let preFloorSaveChain = Promise.resolve();
+      const enqueuePreFloorSave = (fn) => {
+        const p = preFloorSaveChain.then(fn, fn);
+        preFloorSaveChain = p.then(() => {}, () => {});
+        return p;
+      };
+
+      const runOnePreFloor = async (fTask) => {
+        if (signal?.aborted) return;
+        const { fIdx, floor, floorKey, floorText, historySnapshot } = fTask;
+        if (!usePreFloorConc && floors.length > 1) {
           preloadMgr.llmStatus = '分镜中：第 ' + (chapterIdx + 1) + ' 章（' + (fIdx + 1) + '/' + floors.length + ' 楼）';
           updatePreloadBanner();
         }
-        const planned = await planFloorIllustrations({
+        const planned = await enqueueLlmPlanSlot(() => planFloorIllustrations({
           book,
           effectiveConfig: effective,
           floorText,
-          historyText: trimHistoryText(rollingHistory),
+          historyText: historySnapshot,
           bookCharacters: book.characters || [],
           bookOutfits: book.outfits || [],
           userDemand: taskUserDemand || '',
@@ -272,10 +294,9 @@ async function runPreloadLlmWorker() {
           chapterIdx,
           dnaSnapshot: chDnaSnapshot,
           signal,
-        });
+        }), signal);
 
-        if (planned.ledger) latestLedger = planned.ledger;
-        if (planned.rawOutput) ch.lastLlmRaw = planned.rawOutput;
+        if (signal?.aborted) return;
         const anchored = matchAnchorsToParagraphs(planned.items, floor.paragraphs, floor.startPara);
         const recs = anchored.map((item) => ({
           id: item.id,
@@ -293,31 +314,49 @@ async function runPreloadLlmWorker() {
           createdAt: new Date().toISOString(),
         }));
         if (recs.length > 0) {
-          totalPlannedInCh += recs.length;
-          plannedFloorSet.add(floorKey);
-          // 每跑完 1 楼立刻落盘并推去画图，大章断线/刷新绝不丢进度
-          const freshCh = await getChapter(bookId, chapterIdx);
-          freshCh.illustrations = [...(freshCh.illustrations || []), ...recs];
-          freshCh.plannedFloors = [...new Set([...(freshCh.plannedFloors || []), ...Array.from(plannedFloorSet)])];
-          freshCh.ledger = latestLedger;
-          if (ch.lastLlmRaw) freshCh.lastLlmRaw = ch.lastLlmRaw;
-          await saveChapter(bookId, chapterIdx, freshCh);
+          await enqueuePreFloorSave(async () => {
+            if (signal?.aborted) return;
+            if (planned.ledger) latestLedger = planned.ledger;
+            if (planned.rawOutput) ch.lastLlmRaw = planned.rawOutput;
+            totalPlannedInCh += recs.length;
+            plannedFloorSet.add(floorKey);
+            // 每跑完 1 楼立刻落盘并推去画图，大章断线/刷新绝不丢进度
+            const freshCh = await getChapter(bookId, chapterIdx);
+            freshCh.illustrations = [...(freshCh.illustrations || []), ...recs];
+            freshCh.illustrations.sort((a, b) => (Number(a?.paragraphIndex) || 0) - (Number(b?.paragraphIndex) || 0));
+            freshCh.plannedFloors = [...new Set([...(freshCh.plannedFloors || []), ...Array.from(plannedFloorSet)])];
+            freshCh.ledger = latestLedger;
+            if (ch.lastLlmRaw) freshCh.lastLlmRaw = ch.lastLlmRaw;
+            await saveChapter(bookId, chapterIdx, freshCh);
 
-          if (state.currentBook && state.currentBook.id === bookId && state.currentChapterIdx === chapterIdx) {
-            state.currentChapter = freshCh;
-            await renderChapterBody();
-            if (freshCh.ledger) $('#chapter-ledger-badge').classList.remove('hidden');
-          }
+            if (state.currentBook && state.currentBook.id === bookId && state.currentChapterIdx === chapterIdx) {
+              state.currentChapter = freshCh;
+              await renderChapterBody();
+              if (freshCh.ledger) $('#chapter-ledger-badge').classList.remove('hidden');
+            }
 
-          for (const r of recs) {
-            preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id });
-            setLiveImgStatus(bookId, chapterIdx, r.id, 'queued');
-          }
-          if (!preloadMgr.imgRunning && preloadMgr.imgQueue.length > 0) {
-            runPreloadImgWorker();
-          }
+            for (const r of recs) {
+              preloadMgr.imgQueue.push({ bookId, chapterIdx, illId: r.id });
+              setLiveImgStatus(bookId, chapterIdx, r.id, 'queued');
+            }
+            if (!preloadMgr.imgRunning && preloadMgr.imgQueue.length > 0) {
+              runPreloadImgWorker();
+            }
+          });
         }
-        rollingHistory = rollingHistory ? (rollingHistory + '\n\n' + floorText) : floorText;
+      };
+
+      if (usePreFloorConc) {
+        await Promise.all(pendingPreFloors.map(async (fTask, idx) => {
+          if (idx > 0) await new Promise((r) => setTimeout(r, Math.min(idx * 200, 1000)));
+          if (signal?.aborted) return;
+          await runOnePreFloor(fTask);
+        }));
+      } else {
+        for (const fTask of pendingPreFloors) {
+          if (signal?.aborted) break;
+          await runOnePreFloor(fTask);
+        }
       }
 
       if (signal?.aborted) return;

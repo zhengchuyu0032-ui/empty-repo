@@ -2161,4 +2161,69 @@ async function generateImage(effectiveConfig, item, signal = null, onStart = nul
   }, signal, onStart);
 }
 
+// 全局共享分镜 LLM 并发池（跨章并发与同章多楼并发共享上限，防止同时打出过多请求触发 API 429 限流）
+let _llmPlanActiveCount = 0;
+const _llmPlanWaiters = [];
+
+function getLlmPlanConcurrency() {
+  return Math.max(1, Math.min(5, Math.floor(Number(state?.readerConfig?.llmConcurrency) || 1)));
+}
+
+function pumpLlmPlanWaiters() {
+  const cap = getLlmPlanConcurrency();
+  while (_llmPlanActiveCount < cap && _llmPlanWaiters.length > 0) {
+    const entry = _llmPlanWaiters.shift();
+    if (entry.signal && entry.onAbort) {
+      entry.signal.removeEventListener('abort', entry.onAbort);
+    }
+    entry.start();
+  }
+}
+
+function enqueueLlmPlanSlot(taskFn, signal = null) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      if (signal && signal.aborted) {
+        const ae = new Error('已取消分镜规划');
+        ae.name = 'AbortError';
+        reject(ae);
+        pumpLlmPlanWaiters();
+        return;
+      }
+      _llmPlanActiveCount++;
+      Promise.resolve()
+        .then(() => taskFn())
+        .then(resolve, reject)
+        .finally(() => {
+          _llmPlanActiveCount = Math.max(0, _llmPlanActiveCount - 1);
+          pumpLlmPlanWaiters();
+        });
+    };
+    if (signal && signal.aborted) {
+      const ae = new Error('已取消分镜规划');
+      ae.name = 'AbortError';
+      reject(ae);
+      return;
+    }
+    if (_llmPlanActiveCount < getLlmPlanConcurrency()) {
+      start();
+    } else {
+      const entry = { start, reject, signal, onAbort: null };
+      if (signal) {
+        entry.onAbort = () => {
+          const idx = _llmPlanWaiters.indexOf(entry);
+          if (idx >= 0) {
+            _llmPlanWaiters.splice(idx, 1);
+            const ae = new Error('已取消分镜规划');
+            ae.name = 'AbortError';
+            reject(ae);
+          }
+        };
+        signal.addEventListener('abort', entry.onAbort, { once: true });
+      }
+      _llmPlanWaiters.push(entry);
+    }
+  });
+}
+
 
