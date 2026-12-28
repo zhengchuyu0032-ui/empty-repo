@@ -1,6 +1,6 @@
 {
-  "version": "2.10.23",
-  "hostScriptVersion": "1.7",
+  "version": "2.10.24",
+  "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
     "enabled": false,
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "新增同章拆楼 LLM 并发分镜（全局共享并发池防限流 + 单章安全落盘与段落排序）"
+    "changelog": "修复 jsDelivr 缓存导致版本清单延迟（并发竞速取最高版本 + 发布自动刷新 CDN 缓存），含同章拆楼 LLM 并发分镜"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }

@@ -219,10 +219,29 @@
     otaCheckPromise = (async () => {
       await initCacheOnce();
       if (disposed || !OTA_REPO) return false;
-      const verRaw = await fetchFirstOk(buildMirrorUrls('release/version.json', true), 8000);
-      if (!verRaw || disposed) return false;
+      const verUrls = buildMirrorUrls('release/version.json', true);
+      const verSettled = await Promise.allSettled(verUrls.map(async (u) => {
+        const ctrl = new AbortController();
+        const timer = hostWin.setTimeout(() => ctrl.abort(), 6000);
+        try {
+          const res = await hostWin.fetch(u, { cache: 'no-store', signal: ctrl.signal });
+          hostWin.clearTimeout(timer);
+          if (!res || !res.ok) return null;
+          const obj = JSON.parse(await res.text());
+          return (obj && obj.version && obj.file) ? obj : null;
+        } catch {
+          hostWin.clearTimeout(timer);
+          return null;
+        }
+      }));
+      if (disposed) return false;
       let remote = null;
-      try { remote = JSON.parse(verRaw); } catch { return false; }
+      for (const s of verSettled) {
+        if (s.status === 'fulfilled' && s.value) {
+          if (!remote || cmpVer(s.value.version, remote.version) > 0) remote = s.value;
+        }
+      }
+      if (!remote) return false;
       const remoteVer = String(remote?.version || '').trim();
       const remoteFile = String(remote?.file || '').trim();
       if (!remoteVer || !remoteFile) return false;
