@@ -2138,6 +2138,14 @@ function bindEvents() {
       webGalleryState.sort = 'random';
       if ($('#wg-sort')) $('#wg-sort').value = 'random';
       loadWebGalleryPage(nextP, nextP === 1);
+    } else if (webGalleryState.site === 'yuandian_ai' || webGalleryState.site === 'yuandian_tg') {
+      const navKeys = Object.keys(webGalleryState.yuandianNav || {})
+        .map((k) => Number(k))
+        .filter((n) => Number.isInteger(n) && n > 0 && n !== webGalleryState.page);
+      const targetP = navKeys.length
+        ? navKeys[Math.floor(Math.random() * navKeys.length)]
+        : (webGalleryState.page + 1);
+      loadWebGalleryPage(targetP);
     } else {
       const randPage = Math.floor(Math.random() * 40) + 1;
       loadWebGalleryPage(randPage);

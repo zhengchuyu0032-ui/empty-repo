@@ -1563,12 +1563,16 @@ function compressImageFileToDataUrl(file, maxSide = 1280, quality = 0.88) {
   });
 }
 
+const YUANDIAN_GALLERY_API = 'https://uqililh--ai-gallery-serve.modal.run';
+
 const webGalleryState = {
   site: 'danbooru',
   sort: 'hot',
   query: '',
   page: 1,
   cursors: [''],
+  yuandianNav: null,
+  yuandianContextKey: '',
   items: [],
   loading: false,
   picking: false,
@@ -1654,7 +1658,84 @@ async function loadRemoteImageAsRefDataUrl(imgUrl, maxSide = 1280, quality = 0.8
   }
 }
 
+async function fetchYuandianGalleryItems({ collection = 'ai', query = '', page = 1 } = {}) {
+  const cleanQ = String(query || '').trim();
+  const context = cleanQ
+    ? { mode: 'search', collection, q: cleanQ, type: 'all' }
+    : { mode: 'images', collection };
+  const ctxKey = JSON.stringify(context);
+  if (webGalleryState.yuandianContextKey !== ctxKey) {
+    webGalleryState.yuandianContextKey = ctxKey;
+    webGalleryState.yuandianNav = null;
+  }
+  const doPost = async (entry) => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (entry?.header?.name && entry?.header?.value) {
+      headers[entry.header.name] = entry.header.value;
+    }
+    const res = await fetch(YUANDIAN_GALLERY_API + '/api/browse' + (entry ? '' : '/start'), {
+      method: 'POST',
+      headers,
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify(entry ? { ticket: entry.ticket } : context),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(typeof data.detail === 'string' ? data.detail : ('HTTP ' + res.status));
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  };
+
+  const entry = (page > 1 && webGalleryState.yuandianNav) ? webGalleryState.yuandianNav[String(page)] : null;
+  let data;
+  try {
+    data = await doPost(entry);
+  } catch (err) {
+    if (!entry || err.status !== 403) throw err;
+    webGalleryState.yuandianNav = null;
+    data = await doPost(null);
+  }
+  webGalleryState.yuandianNav = data?.guard?.navigation || null;
+  const rawList = Array.isArray(data?.items) ? data.items : [];
+  const toAbs = (u) => (!u ? '' : (/^https?:\/\//i.test(u) ? u : (YUANDIAN_GALLERY_API + (u.startsWith('/') ? u : ('/' + u)))));
+  const items = [];
+  for (const p of rawList) {
+    if (!p || typeof p !== 'object') continue;
+    const previewUrl = toAbs(p.thumb_url || p.url || '');
+    const fullUrl = toAbs(p.url || p.thumb_url || '');
+    if (!previewUrl) continue;
+    items.push({
+      id: String(p.filename || items.length),
+      site: collection === 'tg' ? 'yuandian_tg' : 'yuandian_ai',
+      direct: true,
+      previewUrl,
+      fullUrl,
+      width: Number(p.width || 0),
+      height: Number(p.height || 0),
+      score: 0,
+      tags: [p.software, p.group_name, p.file_date].filter(Boolean).join(' · '),
+    });
+  }
+  return {
+    items,
+    tagTruncated: false,
+    nextCursor: '',
+    actualPage: Number(data?.page || page),
+    totalPages: Number(data?.total_pages || 0),
+  };
+}
+
 async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '', page = 1, cursor = '' } = {}) {
+  if (site === 'yuandian_ai' || site === 'yuandian_tg') {
+    return fetchYuandianGalleryItems({
+      collection: site === 'yuandian_tg' ? 'tg' : 'ai',
+      query,
+      page,
+    });
+  }
   const tokens = String(query || '').trim().split(/\s+/).filter(Boolean);
   let apiUrl = '';
   let tagTruncated = false;
@@ -1785,6 +1866,10 @@ async function loadWebGalleryPage(page = 1, resetCursors = false) {
   if (resetCursors || webGalleryState.page === 1) {
     webGalleryState.cursors = [''];
   }
+  if (resetCursors) {
+    webGalleryState.yuandianNav = null;
+    webGalleryState.yuandianContextKey = '';
+  }
   const cursor = webGalleryState.cursors[webGalleryState.page - 1] || '';
   webGalleryState.loading = true;
   const statusEl = $('#wg-status');
@@ -1796,13 +1881,20 @@ async function loadWebGalleryPage(page = 1, resetCursors = false) {
   if (bodyEl) bodyEl.scrollTop = 0;
   renderWebGalleryGrid();
   try {
-    const { items, tagTruncated, nextCursor } = await fetchWebGalleryItems({
+    const { items, tagTruncated, nextCursor, actualPage, totalPages } = await fetchWebGalleryItems({
       site: webGalleryState.site,
       sort: webGalleryState.sort,
       query: webGalleryState.query,
       page: webGalleryState.page,
       cursor,
     });
+    if (actualPage && actualPage > 0) {
+      webGalleryState.page = actualPage;
+    }
+    if (pageLabel) {
+      pageLabel.textContent = totalPages ? ('第 ' + webGalleryState.page + ' / ' + totalPages + ' 页') : ('第 ' + webGalleryState.page + ' 页');
+    }
+    if ($('#btn-wg-prev')) $('#btn-wg-prev').disabled = webGalleryState.page <= 1;
     if (nextCursor) {
       webGalleryState.cursors[webGalleryState.page] = nextCursor;
     }
