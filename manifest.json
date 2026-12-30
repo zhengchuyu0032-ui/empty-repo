@@ -1,5 +1,5 @@
 {
-  "version": "2.10.46",
+  "version": "2.10.47",
   "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "新增原典AI图鉴（AI原图带数据 5万+ / 三方源 1万+）直连桥接，共支持 7 个在线图库选图反推"
+    "changelog": "图库筛选器按站点动态联动：原典AI支持软件筛选与三方源标签搜索，Civitai支持时间窗热赞/作者/模型ID筛选，Danbooru/Yande.re/Safebooru各自匹配原生排序"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }

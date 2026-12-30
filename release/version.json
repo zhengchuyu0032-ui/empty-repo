@@ -1,8 +1,8 @@
 {
-  "version": "2.10.46",
-  "file": "app-v2.10.46.html",
-  "sha256": "9f8d501b459e02384a8672e9094456bd1fbd4e0793752bf341f1525bb445a4a2",
-  "size": 769352,
-  "updatedAt": "2026-12-30T12:43:57Z",
-  "changelog": "新增原典AI图鉴（AI原图带数据 5万+ / 三方源 1万+）直连桥接，共支持 7 个在线图库选图反推"
+  "version": "2.10.47",
+  "file": "app-v2.10.47.html",
+  "sha256": "f47dd683d561460953a63c4689256ed12dcf14f8f9e69b1ad33bcfcbea848110",
+  "size": 773703,
+  "updatedAt": "2026-12-30T12:55:11Z",
+  "changelog": "图库筛选器按站点动态联动：原典AI支持软件筛选与三方源标签搜索，Civitai支持时间窗热赞/作者/模型ID筛选，Danbooru/Yande.re/Safebooru各自匹配原生排序"
 }

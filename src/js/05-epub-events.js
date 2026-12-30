@@ -2111,10 +2111,11 @@ function bindEvents() {
   $('#btn-lb-ver-prev')?.addEventListener('click', (e) => { e.preventDefault(); switchLightboxVersion(-1); });
   $('#wg-site')?.addEventListener('change', (e) => {
     webGalleryState.site = String(e.target?.value || 'danbooru');
+    syncWebGalleryFilterUi(webGalleryState.site);
     loadWebGalleryPage(1, true);
   });
   $('#wg-sort')?.addEventListener('change', (e) => {
-    webGalleryState.sort = String(e.target?.value || 'hot');
+    webGalleryState.sort = String(e.target?.value || '');
     loadWebGalleryPage(1, true);
   });
   $('#btn-wg-search')?.addEventListener('click', () => {
@@ -2134,9 +2135,13 @@ function bindEvents() {
   $('#btn-wg-random')?.addEventListener('click', () => {
     if (webGalleryState.loading) return;
     if (webGalleryState.site === 'civitai') {
+      const cOpts = ['reactions_day', 'reactions_week', 'reactions_month', 'reactions_all', 'newest', 'comments'];
       const nextP = webGalleryState.cursors[webGalleryState.page] ? (webGalleryState.page + 1) : 1;
-      webGalleryState.sort = 'random';
-      if ($('#wg-sort')) $('#wg-sort').value = 'random';
+      if (nextP === 1) {
+        const others = cOpts.filter((v) => v !== webGalleryState.sort);
+        webGalleryState.sort = others[Math.floor(Math.random() * others.length)];
+        syncWebGalleryFilterUi('civitai');
+      }
       loadWebGalleryPage(nextP, nextP === 1);
     } else if (webGalleryState.site === 'yuandian_ai' || webGalleryState.site === 'yuandian_tg') {
       const navKeys = Object.keys(webGalleryState.yuandianNav || {})

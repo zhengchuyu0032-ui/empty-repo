@@ -1565,6 +1565,98 @@ function compressImageFileToDataUrl(file, maxSide = 1280, quality = 0.88) {
 
 const YUANDIAN_GALLERY_API = 'https://uqililh--ai-gallery-serve.modal.run';
 
+const WEB_GALLERY_SITE_CONFIG = {
+  danbooru: {
+    placeholder: '英文标签搜索（免费最多2个，如 genshin_impact maid）',
+    defaultSort: 'hot',
+    sorts: [
+      { value: 'hot', label: '🔥 热门榜' },
+      { value: 'fav', label: '⭐ 收藏榜' },
+      { value: 'score', label: '👍 高分榜' },
+      { value: 'latest', label: '🆕 最新' },
+      { value: 'random', label: '🎲 随机' },
+    ],
+  },
+  safebooru_d: {
+    placeholder: '英文标签搜索（免费最多2个，如 1girl solo）',
+    defaultSort: 'hot',
+    sorts: [
+      { value: 'hot', label: '🔥 热门榜' },
+      { value: 'fav', label: '⭐ 收藏榜' },
+      { value: 'score', label: '👍 高分榜' },
+      { value: 'latest', label: '🆕 最新' },
+      { value: 'random', label: '🎲 随机' },
+    ],
+  },
+  civitai: {
+    placeholder: '作者名或纯数字模型ID（留空看全站榜单）',
+    defaultSort: 'reactions_week',
+    sorts: [
+      { value: 'reactions_week', label: '🔥 本周热赞' },
+      { value: 'reactions_day', label: '⚡ 今日热赞' },
+      { value: 'reactions_month', label: '🏆 本月热赞' },
+      { value: 'reactions_all', label: '👑 历史热赞' },
+      { value: 'newest', label: '🆕 最新发布' },
+      { value: 'comments', label: '💬 最多热议' },
+    ],
+  },
+  yuandian_ai: {
+    placeholder: '提示词/标签搜索（支持中英文，如 1girl、少女）',
+    defaultSort: 'all',
+    sorts: [
+      { value: 'all', label: '📦 全部软件' },
+      { value: 'ComfyUI', label: '🧩 ComfyUI' },
+      { value: 'NovelAI', label: '🎨 NovelAI' },
+      { value: 'WebUI', label: '⚙️ WebUI' },
+    ],
+  },
+  yuandian_tg: {
+    placeholder: '标签关键词搜索（留空按软件筛选浏览）',
+    defaultSort: 'all',
+    sorts: [
+      { value: 'all', label: '📦 全部软件' },
+      { value: 'NovelAI', label: '🎨 NovelAI' },
+      { value: 'ComfyUI', label: '🧩 ComfyUI' },
+      { value: 'WebUI', label: '⚙️ WebUI' },
+    ],
+  },
+  yandere: {
+    placeholder: '英文标签搜索（支持多标签，如 genshin_impact）',
+    defaultSort: 'hot',
+    sorts: [
+      { value: 'hot', label: '👍 高分榜' },
+      { value: 'latest', label: '🆕 最新' },
+      { value: 'random', label: '🎲 随机' },
+    ],
+  },
+  safebooru: {
+    placeholder: '英文标签搜索（支持多标签，如 1girl solo）',
+    defaultSort: 'hot',
+    sorts: [
+      { value: 'hot', label: '👍 高分榜' },
+      { value: 'latest', label: '🆕 最新' },
+      { value: 'random', label: '🎲 随机翻页' },
+    ],
+  },
+};
+
+function syncWebGalleryFilterUi(site = webGalleryState.site) {
+  const cfg = WEB_GALLERY_SITE_CONFIG[site] || WEB_GALLERY_SITE_CONFIG.danbooru;
+  const sortSel = $('#wg-sort');
+  const validValues = cfg.sorts.map((o) => o.value);
+  if (!validValues.includes(webGalleryState.sort)) {
+    webGalleryState.sort = cfg.defaultSort;
+  }
+  if (sortSel) {
+    sortSel.innerHTML = cfg.sorts.map((o) =>
+      '<option value="' + escapeHtml(o.value) + '"' + (o.value === webGalleryState.sort ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
+    ).join('');
+    sortSel.value = webGalleryState.sort;
+  }
+  const qInput = $('#wg-query');
+  if (qInput) qInput.placeholder = cfg.placeholder;
+}
+
 const webGalleryState = {
   site: 'danbooru',
   sort: 'hot',
@@ -1658,11 +1750,17 @@ async function loadRemoteImageAsRefDataUrl(imgUrl, maxSide = 1280, quality = 0.8
   }
 }
 
-async function fetchYuandianGalleryItems({ collection = 'ai', query = '', page = 1 } = {}) {
+async function fetchYuandianGalleryItems({ collection = 'ai', software = 'all', query = '', page = 1 } = {}) {
   const cleanQ = String(query || '').trim();
-  const context = cleanQ
-    ? { mode: 'search', collection, q: cleanQ, type: 'all' }
-    : { mode: 'images', collection };
+  const cleanSw = (software && software !== 'all') ? String(software) : '';
+  let context;
+  if (collection === 'ai' && cleanQ) {
+    context = { mode: 'search', collection: 'ai', q: cleanQ, type: 'all' };
+  } else {
+    context = { mode: 'images', collection };
+    if (collection === 'tg' && cleanQ) context.tag_keyword = cleanQ;
+    if (cleanSw) context.software = cleanSw;
+  }
   const ctxKey = JSON.stringify(context);
   if (webGalleryState.yuandianContextKey !== ctxKey) {
     webGalleryState.yuandianContextKey = ctxKey;
@@ -1732,6 +1830,7 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
   if (site === 'yuandian_ai' || site === 'yuandian_tg') {
     return fetchYuandianGalleryItems({
       collection: site === 'yuandian_tg' ? 'tg' : 'ai',
+      software: sort,
       query,
       page,
     });
@@ -1749,17 +1848,27 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
     if (finalTags.length < 2) {
       if (sort === 'hot') finalTags.push('order:rank');
       else if (sort === 'fav') finalTags.push('order:favcount');
+      else if (sort === 'score') finalTags.push('order:score');
       else if (sort === 'random') finalTags.push('order:random');
     }
     const randSalt = sort === 'random' ? ('&_r=' + Date.now()) : '';
     apiUrl = host + '/posts.json?limit=24&page=' + Math.max(1, page) + (finalTags.length ? ('&tags=' + encodeURIComponent(finalTags.join(' '))) : '') + randSalt;
   } else if (site === 'civitai') {
     preferDirect = true;
-    const cSort = sort === 'latest' ? 'Newest' : (sort === 'fav' ? 'Most Collected' : 'Most Reactions');
-    const cPeriods = ['Day', 'Week', 'Month', 'Year', 'AllTime'];
-    const cPeriod = sort === 'random' ? cPeriods[Math.floor(Math.random() * cPeriods.length)] : (sort === 'latest' ? '' : 'Week');
+    let cSort = 'Most Reactions';
+    let cPeriod = 'Week';
+    if (sort === 'reactions_day') { cSort = 'Most Reactions'; cPeriod = 'Day'; }
+    else if (sort === 'reactions_month') { cSort = 'Most Reactions'; cPeriod = 'Month'; }
+    else if (sort === 'reactions_all') { cSort = 'Most Reactions'; cPeriod = 'AllTime'; }
+    else if (sort === 'newest') { cSort = 'Newest'; cPeriod = ''; }
+    else if (sort === 'comments') { cSort = 'Most Comments'; cPeriod = 'Week'; }
+    const cleanQ = String(query || '').trim();
+    const extraFilter = cleanQ
+      ? (/^\d+$/.test(cleanQ) ? ('&modelId=' + encodeURIComponent(cleanQ)) : ('&username=' + encodeURIComponent(cleanQ)))
+      : '';
     apiUrl = 'https://civitai.com/api/v1/images?limit=24&sort=' + encodeURIComponent(cSort) +
       (cPeriod ? ('&period=' + encodeURIComponent(cPeriod)) : '') +
+      extraFilter +
       (cursor ? ('&cursor=' + encodeURIComponent(cursor)) : '');
   } else if (site === 'yandere') {
     const finalTags = [...tokens];
@@ -1917,7 +2026,7 @@ function openWebGalleryModal() {
   const modal = $('#modal-web-gallery');
   if (!modal) return;
   if ($('#wg-site')) $('#wg-site').value = webGalleryState.site;
-  if ($('#wg-sort')) $('#wg-sort').value = webGalleryState.sort;
+  syncWebGalleryFilterUi(webGalleryState.site);
   if ($('#wg-query')) $('#wg-query').value = webGalleryState.query;
   modal.classList.remove('hidden');
   if (!webGalleryState.items.length && !webGalleryState.loading) {
