@@ -1,5 +1,5 @@
 {
-  "version": "2.10.47",
+  "version": "2.10.48",
   "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "图库筛选器按站点动态联动：原典AI支持软件筛选与三方源标签搜索，Civitai支持时间窗热赞/作者/模型ID筛选，Danbooru/Yande.re/Safebooru各自匹配原生排序"
+    "changelog": "替换当前 TLS 握手中断的 Yande.re 为 Wallhaven 高清二次元壁纸/插画图库（支持热榜/收藏/热图/最新/随机与英文搜索）"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }

@@ -1620,12 +1620,14 @@ const WEB_GALLERY_SITE_CONFIG = {
       { value: 'WebUI', label: '⚙️ WebUI' },
     ],
   },
-  yandere: {
-    placeholder: '英文标签搜索（支持多标签，如 genshin_impact）',
-    defaultSort: 'hot',
+  wallhaven: {
+    placeholder: '英文关键词搜索（如 anime、cyberpunk，留空看二次元榜单）',
+    defaultSort: 'toplist',
     sorts: [
-      { value: 'hot', label: '👍 高分榜' },
-      { value: 'latest', label: '🆕 最新' },
+      { value: 'toplist', label: '🔥 本月热榜' },
+      { value: 'favorites', label: '⭐ 收藏榜' },
+      { value: 'hot', label: '⚡ 近期热图' },
+      { value: 'date_added', label: '🆕 最新' },
       { value: 'random', label: '🎲 随机' },
     ],
   },
@@ -1870,11 +1872,14 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
       (cPeriod ? ('&period=' + encodeURIComponent(cPeriod)) : '') +
       extraFilter +
       (cursor ? ('&cursor=' + encodeURIComponent(cursor)) : '');
-  } else if (site === 'yandere') {
-    const finalTags = [...tokens];
-    if (sort === 'hot' || sort === 'fav') finalTags.push('order:score');
-    else if (sort === 'random') finalTags.push('order:random');
-    apiUrl = 'https://yande.re/post.json?limit=24&page=' + Math.max(1, page) + (finalTags.length ? ('&tags=' + encodeURIComponent(finalTags.join(' '))) : '');
+  } else if (site === 'wallhaven') {
+    const cleanQ = String(query || '').trim();
+    const wSort = ['toplist', 'favorites', 'hot', 'date_added', 'random'].includes(sort) ? sort : 'toplist';
+    const seedPart = wSort === 'random' ? ('&seed=' + Math.random().toString(36).slice(2, 8)) : '';
+    const rangePart = wSort === 'toplist' ? '&topRange=1M' : '';
+    apiUrl = 'https://wallhaven.cc/api/v1/search?categories=010&purity=110&sorting=' + encodeURIComponent(wSort) +
+      rangePart + seedPart + '&page=' + Math.max(1, page) +
+      (cleanQ ? ('&q=' + encodeURIComponent(cleanQ)) : '');
   } else if (site === 'safebooru') {
     const finalTags = [...tokens];
     if (sort === 'hot' || sort === 'fav') finalTags.push('sort:score:desc');
@@ -1893,7 +1898,7 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
     nextCursor = String(parsed?.metadata?.nextCursor || '');
     rawList = Array.isArray(parsed)
       ? parsed
-      : (Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed?.post) ? parsed.post : []));
+      : (Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed?.post) ? parsed.post : [])));
   }
   const items = [];
   for (const p of rawList) {
@@ -1922,13 +1927,13 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
       height = Number(p.height || 0);
       score = Number((p.stats?.likeCount || 0) + (p.stats?.heartCount || 0));
       tags = String(p.meta?.prompt || '');
-    } else if (site === 'yandere') {
-      previewUrl = p.preview_url || p.sample_url || p.jpeg_url || '';
-      fullUrl = p.sample_url || p.jpeg_url || p.file_url || previewUrl;
-      width = Number(p.width || 0);
-      height = Number(p.height || 0);
-      score = Number(p.score || 0);
-      tags = String(p.tags || '');
+    } else if (site === 'wallhaven') {
+      previewUrl = p.thumbs?.large || p.thumbs?.original || p.path || '';
+      fullUrl = p.path || previewUrl;
+      width = Number(p.dimension_x || 0);
+      height = Number(p.dimension_y || 0);
+      score = Number(p.favorites || 0);
+      tags = [p.resolution, p.category].filter(Boolean).join(' · ');
     } else if (site === 'safebooru') {
       previewUrl = p.preview_url || p.sample_url || p.file_url || '';
       fullUrl = p.sample_url || p.file_url || previewUrl;
