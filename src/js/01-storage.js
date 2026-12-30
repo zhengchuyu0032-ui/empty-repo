@@ -89,6 +89,7 @@ const _metaCache = new Map();    // bookId -> meta
 
 const CFG_KEY = 'st_novel_reader_config_v1';
 const INDEX_FILE = 'nr_library_index.json';
+const GLOBAL_STUDIO_BOOK_ID = '__studio__';
 
 function getReaderConfig() {
   const defaults = {
@@ -113,6 +114,8 @@ function getReaderConfig() {
     dnaScope: 'all',
     dnaUseRanobe: false,
     dnaAutoExtract: true,
+    customPolishPresetKey: 'st:单图润色_MOSS反推构图',
+    customPolishPresets: {},
   };
   try {
     const raw = localStorage.getItem(CFG_KEY);
@@ -448,6 +451,7 @@ async function saveChapter(bookId, idx, chapterData) {
     };
     _artCache.set(bookId, artMap);
     await _uploadJsonFile('nr_' + bookId + '_art.json', artMap);
+    if (bookId === GLOBAL_STUDIO_BOOK_ID) return;
 
     await patchBookMeta(bookId, (meta) => {
       const entry = meta.chapters?.find((c) => c.index === n);

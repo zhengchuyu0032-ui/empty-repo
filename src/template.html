@@ -142,6 +142,7 @@
       <button class="shelf-tab-btn active" data-shelf-tab="books"><span class="tab-ico">📚</span><span>书架</span></button>
       <button class="shelf-tab-btn" data-shelf-tab="discover"><span class="tab-ico">🔍</span><span>找书</span></button>
       <button class="shelf-tab-btn" data-shelf-tab="sources"><span class="tab-ico">🧩</span><span>书源</span></button>
+      <button class="shelf-tab-btn" data-shelf-tab="studio"><span class="tab-ico">🎨</span><span>画图</span></button>
     </nav>
   </div>
 
@@ -668,6 +669,7 @@
             <button id="gal-tab-all" class="modal-tab active" data-gal-scope="all">🖼️ 全部图片</button>
             <button id="gal-tab-chapters" class="modal-tab" data-gal-scope="chapters">🗂️ 分章画廊</button>
             <button id="gal-tab-queue" class="modal-tab" data-gal-scope="queue">⏳ 生图队列</button>
+            <button id="gal-tab-custom" class="modal-tab" data-gal-scope="custom">🎨 自定义画图</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <select id="gal-ch-filter" class="gal-ch-select" title="按章节筛选"></select>
@@ -736,6 +738,54 @@
         <button id="btn-lb-jump" class="outline-btn hidden">跳至该章</button>
         <button id="btn-lb-delete" class="outline-btn danger">删除插图</button>
         <a id="btn-lb-download" class="outline-btn" download>下载原图</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 在线图库选图反推弹窗 -->
+  <div id="modal-web-gallery" class="modal-backdrop hidden" style="z-index:1120;">
+    <div class="modal modal-lg wg-modal">
+      <div class="modal-head">
+        <h3>🌐 在线图库选图反推</h3>
+        <button class="icon-btn" data-close="modal-web-gallery">×</button>
+      </div>
+      <div class="modal-body wg-body">
+        <div class="wg-controls">
+          <div class="wg-row">
+            <select id="wg-site" class="cg-select" style="flex:1 1 0;min-width:0;">
+              <option value="danbooru">Danbooru（全站热榜/搜图）</option>
+              <option value="safebooru_d">Danbooru 安全版（SFW）</option>
+              <option value="civitai">Civitai（C站热门AI画作）</option>
+              <option value="yandere">Yande.re（高清插画/壁纸）</option>
+              <option value="safebooru">Safebooru.org（清爽图库）</option>
+            </select>
+            <select id="wg-sort" class="cg-select" style="flex:0 0 auto;">
+              <option value="hot">🔥 热门</option>
+              <option value="latest">🆕 最新</option>
+              <option value="fav">⭐ 高赞</option>
+              <option value="random">🎲 随机</option>
+            </select>
+          </div>
+          <div class="wg-row">
+            <input type="text" id="wg-query" class="cg-input wg-search-input" placeholder="英文标签搜索（如 genshin_impact、maid，留空看热榜）" />
+            <button type="button" id="btn-wg-search" class="primary-btn compact" style="flex:0 0 auto;">🔍 搜索</button>
+          </div>
+          <details class="wg-url-box">
+            <summary>🔗 直接粘贴图片直链（支持任意网站图片链接）</summary>
+            <div class="wg-row" style="margin-top:6px;">
+              <input type="url" id="wg-direct-url" class="cg-input wg-search-input" placeholder="粘贴 https://... 图片直链" />
+              <button type="button" id="btn-wg-load-url" class="outline-btn" style="padding:5px 10px;font-size:12px;flex:0 0 auto;">📥 拉取</button>
+            </div>
+          </details>
+          <div id="wg-status" class="hint" style="margin:0;font-size:12px;"></div>
+        </div>
+        <div id="wg-grid" class="wg-grid"></div>
+      </div>
+      <div class="modal-foot wg-foot">
+        <button type="button" id="btn-wg-prev" class="outline-btn" style="padding:5px 12px;font-size:12.5px;">‹ 上一页</button>
+        <span id="wg-page-label" class="stat-chip">第 1 页</span>
+        <button type="button" id="btn-wg-random" class="outline-btn" style="padding:5px 10px;font-size:12.5px;" title="随机刷新一批新图">🎲 换一批</button>
+        <button type="button" id="btn-wg-next" class="outline-btn" style="padding:5px 12px;font-size:12.5px;">下一页 ›</button>
       </div>
     </div>
   </div>

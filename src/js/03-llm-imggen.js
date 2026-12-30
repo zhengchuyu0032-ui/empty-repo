@@ -2227,3 +2227,267 @@ function enqueueLlmPlanSlot(taskFn, signal = null) {
 }
 
 
+
+const CUSTOM_POLISH_PRESETS = [
+  {
+    key: 'moss_reverse',
+    label: 'MOSS 反推构图（改编版）',
+    systemPrompt: [
+      '【身份与任务】',
+      '你是单格整页漫画插画的「分镜师 + 画面反推师（VLM Captioner）」，专为 MOSS-Image（基于 Qwen3.5-9B 文本编码器、擅长英文自然语言画面描写与高精度中文文字渲染）编写或润色可直接生图的最终提示词。',
+      '根据用户的【画面想法】和/或【当前已有提示词】（若附带本书角色档案且想法提到对应角色，则严格沿用其固定外貌与当前服装），输出单张完整画面的最终英文自然语言提示词。',
+      '',
+      '【输出格式（严格遵守，直接用于单图生图）】',
+      '只输出最终生图提示词本身，严禁输出 <images>、<ledger>、<regex>、<anima_tag_think>、标题、解释、自检过程、Markdown 代码块或任何前后寒暄。',
+      '提示词由「极简纯头行 + 反推式英文自然语言主描述」两段组成：',
+      '1. 第一行（极简纯头行）：安全分级(safe / sensitive / nsfw / explicit), 人数(1girl, solo / 1boy, solo / 2girls / 1girl, 1boy / no humans 等), [知名作品角色英文名或 original], full-color anime manga illustration, 景别, 视角。严禁往头行堆砌 Danbooru 动作/体位/外貌标签。',
+      '2. 主描述（按 VLM 看图反推 5 层顺序连贯成段，直白精准、去小说散文腔）：',
+      '   ① 黄金首句直奔机位与核心姿势骨架：交代景别、视角、谁在画面哪侧、精确静止定格姿势、躯干朝向、重心、双手与四肢落点、双人施受与上下前后接触点（复杂双人体位优先清晰斜侧透视 angled three-quarter side view，绝不写 fills over seventy percent）。',
+      '   ② 分人独立成句防串色：多人画面按前景→中景或左→右顺序每人独立成句，句首锁定画面位置与辨识称呼（如 On the left, ... / On the right, ...），把各自外貌、定格着装、体表细节与表情分别挂在名下；零过程动词（不写 just turned / pulled down，直接写已定格状态）。',
+      '   ③ 姿势完整与可见裁剪铁律：',
+      '      - 下半身入画景别（cowboy shot / full body 等）：上下身着装与裸露状态必须成对写全，防模型按套装先验脑补裤子或裙子。',
+      '      - 特写镜头先写完整姿势再裁切（close-up / portrait / extreme close-up）：必须先用自然语言写出人物完整的基底姿势、身体朝向与重心（如跪姿、趴卧、仰躺、半蹲、双人完整体位与手脚大势），再用镜头裁切语句收紧取景范围（如 framed as a tight close-up on her face and shoulders / tightly cropped to ...），防止只写局部导致肩颈角度与姿势对不上；画内可见细节 100% 保留，不额外堆砌与姿势无关的鞋袜琐碎描写。',
+      '      - from behind 不写正脸五官；pov 主观镜头头行人数与角色名只写入画可见角色，不把视角者写进头行；英文描写中严禁出现 out of frame / off-frame / off-screen 等元描述词。',
+      '   ④ 干净背景、光影层次与末尾画风句：人物中近景用柔和干净的浅景深虚化背景，点出 1–2 个辨识性环境元素与清晰主光源方向（夜景至少 2 个光源，雨天写湿润反光，雾天写低对比），不堆暗沉杂物；末尾用一句精炼画风句锁住通透质感（如 Rendered as a single full-page luminous full-color anime manga illustration with crisp lineart and clear radiant skin tones.），不堆砌 masterpiece / best quality 等空泛质量词。',
+      '   ⑤ 漫画文字/气泡/拟声词（仅当想法里包含台词、心声、旁白或音效时才写，无台词绝不硬编）：',
+      '      - MOSS 双引号铁律：只有真正要印在画面气泡、旁白框、拟声词或招牌上的中文文字，才用英文双引号 "..." 包裹（每条 4–16 字，最多 2 个气泡 + 1 个拟声词，放在画面上方或左右留白处，明确样式与尾巴指向谁，绝不挡脸）；非画面文字的英文描写严禁出现任何英文双引号。',
+      '',
+      '【硬性约束（内部自检后直接输出）】',
+      '- 正向肯定描写为主，少用 no X / without X；删掉心理副词、抽象抒情修辞与连续过程动词。',
+      '- 单格整页完整画面，绝不分格（禁止 multiple panels / split screen）；无 (tag:1.6) 权重括号和反斜杠转义；景别、视角、眼部、嘴部、姿态词严禁互斥。',
+      '- 若用户同时提供了已有提示词，保留其核心构想，按以上反推构图规范补全姿势骨架、空间位置、上下身状态与冲突修正后输出最终成品。',
+    ].join('\n'),
+  },
+  {
+    key: 'zh_nl',
+    label: '中文自然语言 (MOSS)',
+    systemPrompt:
+      '你是专业文生图提示词助手。请根据用户的想法生成**可直接用于生图的最终提示词**。\n' +
+      '输出语言与格式：纯中文单帧定格画面描述（适配 MOSS-Image）。写清极简机位锚点（景别+镜头方位）、人物在画面的左右前后位置与朝向、外貌衣着、静止定格姿势与手脚落点、物品停留位置与场景要素；若想法中包含画面文字或对话气泡，用中文双引号 "..." 标明位置和文字内容；不写连续动作过程和未来意图，不堆砌空洞形容词和质量套话，不细写光照方向与色温。\n' +
+      '硬性要求：只输出最终提示词本身，不要输出标题、解释、分析过程、Markdown 代码块或前后寒暄。',
+  },
+  {
+    key: 'en_nl',
+    label: '英文自然语言 (MOSS/Flux)',
+    systemPrompt:
+      '你是专业文生图提示词助手。请根据用户的想法生成**可直接用于生图的最终提示词**。\n' +
+      '输出语言与格式：英文自然语言单帧定格画面描述（适配 MOSS-Image / Flux）。开头简洁写明景别与视角，按画面分区写清人物外貌、衣着、静止定格姿势、相对位置、道具与环境；若有对话气泡/界面文字，保留中文并用英文双引号 "..." 包裹；不写过程动词和空泛质量词。\n' +
+      '硬性要求：只输出最终提示词本身，不要输出标题、解释、分析过程、Markdown 代码块或前后寒暄。',
+  },
+  {
+    key: 'en_tag',
+    label: '英文 Tag (Anima/SDXL/NAI)',
+    systemPrompt:
+      '你是专业文生图提示词助手。请根据用户的想法生成**可直接用于生图的最终提示词**。\n' +
+      '输出语言与格式：英文 Danbooru 风格逗号分隔标签（适配 Anima / SDXL / NovelAI）。按 人数, 景别/视角, 角色外貌, 服装, 静态姿势/动作, 表情, 道具, 环境 的顺序排列，不加多余解释文字，不写权重括号。\n' +
+      '硬性要求：只输出最终提示词本身，不要输出标题、解释、分析过程、Markdown 代码块或前后寒暄。',
+  },
+];
+
+function getCustomPolishPresetDef(presetKey) {
+  return CUSTOM_POLISH_PRESETS.find((p) => p.key === presetKey) || CUSTOM_POLISH_PRESETS[0];
+}
+
+function getAvailableStPolishProfiles() {
+  try {
+    const summary = getPublicStSummary();
+    return Array.isArray(summary?.options?.contextProfiles) ? summary.options.contextProfiles : [];
+  } catch {
+    return [];
+  }
+}
+
+function resolveDefaultCustomPolishKey() {
+  const stList = getAvailableStPolishProfiles();
+  const stNames = new Set(stList.map((x) => x.name));
+  const saved = String(state.readerConfig?.customPolishPresetKey || '').trim();
+  if (saved.startsWith('st:') && stNames.has(saved.slice(3))) return saved;
+  if (stNames.has('单图润色_MOSS反推构图')) return 'st:单图润色_MOSS反推构图';
+  if (stList.length) return 'st:' + stList[0].name;
+  return '';
+}
+
+function getCustomPolishPresetPrompt(presetKey) {
+  const def = getCustomPolishPresetDef(presetKey);
+  const saved = state.readerConfig?.customPolishPresets?.[def.key];
+  return (typeof saved === 'string' && saved.trim()) ? saved : def.systemPrompt;
+}
+
+function attachImagesToLastUserMsg(messages, imageDataUrls = []) {
+  if (!Array.isArray(messages) || !imageDataUrls.length) return;
+  const imgParts = imageDataUrls.filter(Boolean).map((url) => ({
+    type: 'image_url',
+    image_url: { url },
+  }));
+  if (!imgParts.length) return;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') continue;
+    if (Array.isArray(m.content)) {
+      m.content = [...m.content, ...imgParts];
+    } else {
+      m.content = [{ type: 'text', text: String(m.content || '') }, ...imgParts];
+    }
+    return;
+  }
+  messages.push({ role: 'user', content: [{ type: 'text', text: '请根据附带的参考图片反推最终生图提示词。' }, ...imgParts] });
+}
+
+async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDna = true, chapterText = '', lang = '', existingPrompt = '', refImageDataUrl = '', customSystemPrompt = '', signal = null } = {}) {
+  const effective = resolveEffectiveConfig(state.readerConfig);
+  if (!effective.llmProfile) {
+    throw new Error('未找到可用的 LLM 配置，请先在设置中同步酒馆或配置 API');
+  }
+  const cleanIdea = String(idea || '').trim();
+  const cleanExisting = String(existingPrompt || '').trim();
+  const cleanChapterText = String(chapterText || '').trim();
+  const hasRefImg = Boolean(String(refImageDataUrl || '').startsWith('data:image/'));
+  if (!cleanIdea && !cleanExisting && !hasRefImg && !cleanChapterText) {
+    throw new Error('请先上传参考图、勾选带入本章正文，或输入画面想法 / 已有提示词');
+  }
+
+  const userParts = [];
+  if (hasRefImg) {
+    userParts.push(
+      (cleanIdea || cleanExisting || cleanChapterText)
+        ? '【参考图片反推与改写指令】\n已附带 1 张参考图片，请严格以当前附带的参考图片为第一视觉基准（主体、外貌、衣着、姿势、景别视角、构图、光线材质、背景与画风必须忠实于当前图片），再结合下方用户的画面想法/小说正文进行反推与改写润色。若下方「当前已有提示词」描述的是另一张不同的旧图或无关角色，必须彻底忽略旧提示词，完全按当前参考图片重新反推。'
+        : '【看图反推提示词任务】\n已附带 1 张参考图片，请仔细观察图片全部可见视觉细节（主体与人数、外貌发型衣着、精确静止姿势与四肢落点、空间方位、景别视角、环境背景、光线配色、画风媒介及画面中出现的可见文字），完整反推出可直接用于生图的最终提示词。'
+    );
+  }
+  if (cleanChapterText) userParts.push('【当前章节小说正文（请结合剧情、场景与人物互动构图）】\n' + cleanChapterText);
+  if (cleanIdea) userParts.push('【画面想法】\n' + cleanIdea);
+  if (cleanExisting) userParts.push('【当前已有提示词（可在此基础上润色扩写）】\n' + cleanExisting);
+  const userPayload = userParts.join('\n\n');
+
+  let charBlock = '';
+  let matchedDnaNames = [];
+  if (useDna) {
+    const curBook = state.currentBook;
+    // 1) 优先复用衣柜分支原生 DNA + 衣柜匹配引擎（支持别称、当前服装与衣柜字段）
+    if (curBook && typeof matchDnaForFloorText === 'function') {
+      try {
+        const dnaMatch = await matchDnaForFloorText(userPayload, curBook, state.currentChapterIdx);
+        if (dnaMatch && dnaMatch.block) {
+          charBlock = dnaMatch.block;
+          matchedDnaNames = Array.isArray(dnaMatch.matchedNames) ? dnaMatch.matchedNames : [];
+        }
+      } catch (e) {
+        console.warn('[自定义画图] matchDnaForFloorText 失败:', e);
+      }
+    }
+    // 2) 若未触发别称命中（例如想法写了英文名或泛指），兜底读取本书完整 DNA 档案列表
+    if (!charBlock && curBook && typeof loadBookDna === 'function') {
+      try {
+        const bookDna = await loadBookDna(curBook.id);
+        const entries = bookDna?.entries || {};
+        const names = Object.keys(entries);
+        if (names.length) {
+          const lines = names.slice(0, 16).map((name) => {
+            const rec = entries[name] || {};
+            const parts = [name];
+            for (const k of ['别称', '外貌', '外貌描述', '固定特征', '发色', '瞳色', '体型', '当前服装', '服装', '衣着']) {
+              const v = String(rec[k] || '').trim();
+              if (v) parts.push(k + ': ' + v);
+            }
+            if (Array.isArray(rec._outfits) && rec._outfits.length) {
+              const latest = rec._outfits[rec._outfits.length - 1];
+              const oDesc = [latest?.label, latest?.top, latest?.bottom, latest?.dress, latest?.shoes, latest?.accessories].filter(Boolean).join(', ');
+              if (oDesc) parts.push('衣柜服装: ' + oDesc);
+            }
+            return '- ' + parts.join(' | ');
+          });
+          charBlock = '【本书角色 DNA 档案（仅当想法里提到对应角色时采用）】\n' + lines.join('\n');
+        }
+      } catch (e) {
+        console.warn('[自定义画图] loadBookDna 兜底失败:', e);
+      }
+    }
+    // 3) 兼容旧版 book.characters 字段
+    if (!charBlock && Array.isArray(bookCharacters) && bookCharacters.length > 0) {
+      const charLines = bookCharacters.slice(0, 16).map((c) => {
+        if (!c || !c.name) return '';
+        const app = String(c.appearance || c.prompt || '').trim();
+        const outfit = String(c.outfit || c.currentOutfit || '').trim();
+        const parts = [c.name];
+        if (app) parts.push('外貌: ' + app);
+        if (outfit) parts.push('当前服装: ' + outfit);
+        return '- ' + parts.join(' | ');
+      }).filter(Boolean);
+      if (charLines.length) {
+        charBlock = '【本书角色档案（仅当想法里提到对应角色时采用）】\n' + charLines.join('\n');
+      }
+    }
+  }
+
+  const selectedKey = String(lang || resolveDefaultCustomPolishKey());
+
+  // 路径 A：直接挂载酒馆智绘姬多条目预设（完整支持构图库、肢体库、示例与 ToolCall 破限链）
+  if (selectedKey.startsWith('st:')) {
+    const profileName = selectedKey.slice(3);
+    const stRaw = effective.raw || {};
+    const profileObj = stRaw.test_context_profiles?.[profileName];
+    const entries = Array.isArray(profileObj?.entries) ? profileObj.entries : (Array.isArray(profileObj) ? profileObj : []);
+    if (!entries.length) {
+      throw new Error('酒馆中未找到多条目预设「' + profileName + '」，请刷新酒馆或切换其他预设');
+    }
+    const { messages } = renderTemplateEntries(entries, {
+      '正文': userPayload,
+      '上下文': '',
+      '世界书触发': '',
+      '角色启用列表': charBlock || '（未附加角色档案，直接按用户想法自由塑造角色外貌与服装）',
+      '通用角色启用列表': '',
+      '通用服装启用列表': '',
+      '用户需求': '按用户的画面想法与已有提示词输出 1 张单格画面最终提示词；无台词时不硬编气泡。',
+    });
+    const { body: finalBody, toolFields } = transformToToolCallBody(
+      { model: effective.llmProfile.model || undefined, messages },
+      stRaw
+    );
+    if (hasRefImg) {
+      attachImagesToLastUserMsg(finalBody.messages, [refImageDataUrl]);
+    }
+    const rawOut = await enqueueLlmPlanSlot(
+      () => callLlmOpenAI(effective.llmProfile, finalBody, toolFields, signal),
+      signal
+    );
+    const parsed = parseIllustrationResponse(rawOut, stRaw.startTag || 'image###', stRaw.endTag || '###');
+    const firstItem = parsed?.items?.[0];
+    if (firstItem && (firstItem.flatPrompt || firstItem.basePrompt)) {
+      const cleanTitle = String(firstItem.title || '').replace(/^\[?#?\d+\s*[A-Za-z]*[｜|]\s*/, '').replace(/\]$/, '').trim();
+      return { prompt: String(firstItem.flatPrompt || firstItem.basePrompt).trim(), title: cleanTitle, matchedDnaNames };
+    }
+    let fallback = String(rawOut || '')
+      .replace(/<anima_tag_think>[\s\S]*?<\/anima_tag_think>/gi, '')
+      .replace(/^```[\w-]*\s*/i, '')
+      .replace(/```\s*$/, '')
+      .trim();
+    const mPrompts = fallback.match(/<prompts>([\s\S]*?)<\/prompts>/i);
+    if (mPrompts) fallback = mPrompts[1].trim();
+    return { prompt: fallback, title: '', matchedDnaNames };
+  }
+
+  // 路径 B：阅读器内置轻量单条系统词预设
+  const sysPrompt = String(customSystemPrompt || '').trim() || getCustomPolishPresetPrompt(selectedKey);
+  const fullUser = charBlock ? (userPayload + '\n\n' + charBlock) : userPayload;
+  const requestBody = {
+    model: effective.llmProfile.model || undefined,
+    messages: [
+      { role: 'system', content: sysPrompt },
+      { role: 'user', content: fullUser },
+    ],
+    temperature: 0.7,
+  };
+  if (hasRefImg) {
+    attachImagesToLastUserMsg(requestBody.messages, [refImageDataUrl]);
+  }
+
+  const out = await enqueueLlmPlanSlot(() => callLlmOpenAI(effective.llmProfile, requestBody, [], signal), signal);
+  let cleaned = String(out || '')
+    .replace(/<anima_tag_think>[\s\S]*?<\/anima_tag_think>/gi, '')
+    .replace(/^```[\w-]*\s*/i, '')
+    .replace(/```\s*$/, '')
+    .trim();
+  const mPrompts = cleaned.match(/<prompts>([\s\S]*?)<\/prompts>/i);
+  if (mPrompts) cleaned = mPrompts[1].trim();
+  return { prompt: cleaned, title: '', matchedDnaNames };
+}

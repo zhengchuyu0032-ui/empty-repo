@@ -1,5 +1,5 @@
 {
-  "version": "2.10.25",
+  "version": "2.10.45",
   "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "生图队列自动按章节与段落顺序优先绘制（同章/跨章并发出分镜时始终从最前段落开始画）"
+    "changelog": "新增自定义画图独立画室与看图反推（支持本地上传与 5 大在线图库桥连选图反推、支持带入本章小说正文/角色 DNA、一键清空标题与提示词、换图自动清理旧反推提示词）"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }

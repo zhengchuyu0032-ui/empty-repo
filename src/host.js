@@ -315,6 +315,7 @@
       removeOtaBar();
       frame = hostDoc.createElement('iframe');
       frame.id = FRAME_ID;
+      frame.allow = 'clipboard-read; clipboard-write';
       frame.dataset.nrVersion = activeVersion;
       let initBg = '#f7f3eb';
       try {

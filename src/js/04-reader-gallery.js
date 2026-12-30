@@ -273,6 +273,10 @@ function buildCoverHtml(b, coverUrl, pct, compact = false) {
 }
 
 function switchShelfTab(tab) {
+  if (tab === 'studio') {
+    openStandaloneStudioGallery();
+    return;
+  }
   const active = tab || 'books';
   $('#shelf-tab-books')?.classList.toggle('hidden', active !== 'books');
   $('#shelf-tab-discover')?.classList.toggle('hidden', active !== 'discover');
@@ -1306,7 +1310,780 @@ let galleryScope = 'all'; // 'all' | 'chapters'
 let galleryChapterFilter = 'all'; // 'all' | String(chapterIdx)
 let galleryActiveAlbumChIdx = null; // null = 分章卡片瀑布流总览, number = 点进某一章的瀑布流
 
+const CUSTOM_GALLERY_CH_IDX = -1;
+const CUSTOM_GALLERY_TITLE = '自定义画作';
+let galleryStandaloneMode = false;
+
+function getActiveGalleryBook() {
+  if (galleryStandaloneMode) {
+    return { id: GLOBAL_STUDIO_BOOK_ID, title: '独立画室', chapters: [], characters: [], isStandaloneStudio: true };
+  }
+  return state.currentBook;
+}
+
+function isCustomGalleryCh(chIdx) {
+  return Number(chIdx) === CUSTOM_GALLERY_CH_IDX;
+}
+
+function formatGalleryChLabel(chIdx) {
+  return isCustomGalleryCh(chIdx) ? CUSTOM_GALLERY_TITLE : ('第 ' + (Number(chIdx) + 1) + ' 章');
+}
+
+async function getGalleryBucket(bookId, chIdx) {
+  if (isCustomGalleryCh(chIdx)) {
+    const artMap = await _loadBookArt(bookId);
+    const cur = artMap[String(CUSTOM_GALLERY_CH_IDX)] || {};
+    return {
+      index: CUSTOM_GALLERY_CH_IDX,
+      title: CUSTOM_GALLERY_TITLE,
+      illustrations: Array.isArray(cur.illustrations) ? cur.illustrations : [],
+    };
+  }
+  return Number(chIdx) === Number(state.currentChapterIdx) ? state.currentChapter : await getChapter(bookId, chIdx);
+}
+
+function getCustomDrawDraft() {
+  if (!state.customGenDraft) {
+    state.customGenDraft = {
+      title: '',
+      idea: '',
+      prompt: '',
+      useDna: true,
+      useChapterText: false,
+      lang: resolveDefaultCustomPolishKey(),
+      showPresetEditor: false,
+      presetDraftText: '',
+      refImageDataUrl: '',
+      refImageName: '',
+      refImageMeta: '',
+      promptRefSig: '',
+      backend: 'follow',
+      sizePreset: '832x1216',
+      width: 832,
+      height: 1216,
+      count: 1,
+      seed: '',
+    };
+  }
+  return state.customGenDraft;
+}
+
+function saveCustomDrawDraftFromDom() {
+  const d = getCustomDrawDraft();
+  if (!$('#cg-title')) return d;
+  d.title = $('#cg-title').value;
+  d.idea = $('#cg-idea')?.value || '';
+  d.prompt = $('#cg-prompt')?.value || '';
+  d.useDna = Boolean($('#cg-use-dna')?.checked);
+  if ($('#cg-use-chapter')) d.useChapterText = Boolean($('#cg-use-chapter').checked);
+  d.lang = $('#cg-lang')?.value || resolveDefaultCustomPolishKey();
+  if ($('#cg-preset-text')) d.presetDraftText = $('#cg-preset-text').value;
+  d.backend = $('#cg-backend')?.value || 'follow';
+  d.sizePreset = $('#cg-size-preset')?.value || 'custom';
+  d.width = Number($('#cg-width')?.value) || 832;
+  d.height = Number($('#cg-height')?.value) || 1216;
+  d.count = Math.max(1, Math.min(4, Number($('#cg-count')?.value) || 1));
+  d.seed = ($('#cg-seed')?.value || '').trim();
+  return d;
+}
+
+function renderCustomDrawPanelHtml() {
+  const d = getCustomDrawDraft();
+  const dnaCount = Object.keys(state._galleryBookDnaEntries || {}).length;
+  const legacyCharCount = state.currentBook?.characters?.length || 0;
+  const totalBookCharCount = dnaCount > 0 ? dnaCount : legacyCharCount;
+  const curChParas = Array.isArray(state.currentChapter?.paragraphs) ? state.currentChapter.paragraphs : [];
+  const curChCharLen = curChParas.reduce((sum, p) => sum + String(p || '').length, 0);
+  const busyAi = Boolean(state._cgAiBusy);
+  const stProfiles = getAvailableStPolishProfiles();
+  const savedOverrides = state.readerConfig?.customPolishPresets || {};
+  const isStPreset = String(d.lang || '').startsWith('st:');
+
+  let presetOptsHtml = '';
+  if (stProfiles.length) {
+    const sortedSt = [...stProfiles].sort((a, b) => {
+      if (a.name === '单图润色_MOSS反推构图') return -1;
+      if (b.name === '单图润色_MOSS反推构图') return 1;
+      return 0;
+    });
+    presetOptsHtml = sortedSt.map((x) => {
+      const val = 'st:' + x.name;
+      return '<option value="' + escapeHtml(val) + '"' + (d.lang === val ? ' selected' : '') + '>' +
+        escapeHtml('🏛️ ' + x.name + ' (' + x.entryCount + '条)') + '</option>';
+    }).join('');
+  } else {
+    presetOptsHtml = '<option value="">未检测到酒馆智绘姬预设（请先同步）</option>';
+  }
+
+  let presetEditorHtml = '';
+  if (d.showPresetEditor) {
+    if (isStPreset) {
+      const pName = d.lang.slice(3);
+      let entrySummary = '未读取到酒馆条目详情';
+      try {
+        const raw = getChatu8Raw();
+        const prof = raw?.test_context_profiles?.[pName];
+        const ents = Array.isArray(prof?.entries) ? prof.entries : (Array.isArray(prof) ? prof : []);
+        const enList = ents.filter((e) => e && e.enabled !== false);
+        const names = enList.map((e, i) => (e.name || ('条目' + (i + 1)))).slice(0, 18);
+        entrySummary = '共 ' + ents.length + ' 条（启用 ' + enList.length + ' 条）：' + names.join(' · ') + (enList.length > 18 ? ' ...' : '');
+      } catch {}
+      presetEditorHtml = '<div class="cg-preset-box">' +
+        '<div class="cg-label-row"><span class="cg-label" style="font-size:12.5px;">🏛️ 当前挂载酒馆多条目预设：' + escapeHtml(pName) + '</span></div>' +
+        '<div class="hint" style="margin:0;line-height:1.55;">' + escapeHtml(entrySummary) + '</div>' +
+        '<div class="hint" style="margin:0;line-height:1.55;">运行时会完整加载该预设的所有启用条目（构图库、肢体库、正反例与 ToolCall 破限链）并自动提取 &lt;prompts&gt; 填入下方提示词框。如需逐条微调，直接在酒馆「智绘姬」预设管理里编辑即可。</div>' +
+        '</div>';
+    } else {
+      const currentPresetText = d.presetDraftText !== '' ? d.presetDraftText : getCustomPolishPresetPrompt(d.lang);
+      presetEditorHtml = '<div class="cg-preset-box">' +
+        '<div class="cg-label-row">' +
+        '<span class="hint" style="margin:0;">当前润色预设系统词（修改后点保存可持久化，不保存也会在本次生效）</span>' +
+        '<div class="cg-actions-right">' +
+        '<button type="button" id="btn-cg-preset-save" class="outline-btn" style="padding:3px 9px;font-size:12px;">💾 保存预设</button>' +
+        '<button type="button" id="btn-cg-preset-reset" class="outline-btn" style="padding:3px 9px;font-size:12px;">↺ 恢复默认</button>' +
+        '</div></div>' +
+        '<textarea id="cg-preset-text" class="cg-textarea cg-preset-area">' + escapeHtml(currentPresetText) + '</textarea>' +
+        '</div>';
+    }
+  }
+  return '<div class="cg-panel">' +
+    '<div class="cg-section">' +
+    '<div class="cg-label-row">' +
+    '<span class="cg-label">💡 画面想法（可选，交给 AI 写成提示词）</span>' +
+    (galleryStandaloneMode
+      ? '<span class="hint" style="margin:0;font-size:11.5px;">独立画室（不绑定书籍）</span>'
+      : ('<div class="cg-check-group">' +
+        '<label class="cg-check"><input type="checkbox" id="cg-use-dna" ' + (d.useDna ? 'checked' : '') + ' /> 带入本书角色 DNA' + (totalBookCharCount > 0 ? (' (' + totalBookCharCount + ')') : '（当前无）') + '</label>' +
+        '<label class="cg-check" title="勾选后将当前阅读章节的小说正文发送给 AI 参考"><input type="checkbox" id="cg-use-chapter" ' + (d.useChapterText ? 'checked' : '') + ' /> 看本章小说正文' + (curChCharLen > 0 ? (' (' + curChCharLen + '字)') : '（当前无）') + '</label>' +
+        '</div>')) +
+    '</div>' +
+    '<div class="cg-preset-row">' +
+    '<select id="cg-lang" class="cg-select cg-select-preset" title="AI 润色预设">' +
+    presetOptsHtml +
+    '</select>' +
+    '<button type="button" id="btn-cg-preset-toggle" class="outline-btn cg-preset-btn" title="查看或编辑当前 AI 润色预设">' + (d.showPresetEditor ? '▲ 收起预设' : '⚙️ 预设') + '</button>' +
+    '</div>' +
+    presetEditorHtml +
+    (d.refImageDataUrl
+      ? ('<div id="cg-ref-preview-box" class="cg-ref-preview" title="点击查看大图对比">' +
+        '<img src="' + escapeHtml(d.refImageDataUrl) + '" alt="参考图" class="cg-ref-thumb" />' +
+        '<div class="cg-ref-info">' +
+        '<div class="cg-ref-name">' + escapeHtml(d.refImageName || '已上传参考图') + (d.refImageMeta ? (' · ' + escapeHtml(d.refImageMeta)) : '') + '</div>' +
+        '<div class="hint" style="margin:0;font-size:11.5px;">点击缩略图可全屏放大对比；想法框留空则纯反推</div>' +
+        '</div>' +
+        '<button type="button" id="btn-cg-remove-ref" class="outline-btn" style="padding:4px 9px;font-size:12px;flex:0 0 auto;">✕ 移除</button>' +
+        '</div>')
+      : '') +
+    '<input type="file" id="cg-ref-file" accept="image/*" style="display:none;" />' +
+    '<textarea id="cg-idea" rows="3" class="cg-textarea" placeholder="说说你想画什么，或先点下方「🖼️ 上传图片反推」看图写词（上传后可留空纯反推，也可写修改要求）">' + escapeHtml(d.idea) + '</textarea>' +
+    '<div class="cg-actions">' +
+    '<span class="hint" style="margin:0;">生成后会先填入下方提示词框，你可以改完再画</span>' +
+    '<div class="cg-actions-right">' +
+    '<button type="button" id="btn-cg-web-gallery" class="outline-btn" style="padding:5px 10px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>🌐 图库选图</button>' +
+    '<button type="button" id="btn-cg-upload-ref" class="outline-btn" style="padding:5px 10px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + (d.refImageDataUrl ? '🖼️ 更换参考图' : '🖼️ 上传图片反推') + '</button>' +
+    '<button type="button" id="btn-cg-ai-prompt" class="outline-btn" style="padding:5px 12px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + (busyAi ? '⏳ AI 编写中...' : (d.refImageDataUrl ? '✨ AI 看图反推 / 润色' : '✨ AI 生成 / 润色提示词')) + '</button>' +
+    '</div></div></div>' +
+
+    '<div class="cg-section">' +
+    '<div class="cg-label-row">' +
+    '<span class="cg-label">📝 生图提示词（可直接手写或修改）</span>' +
+    '</div>' +
+    '<div class="cg-title-row">' +
+    '<input type="text" id="cg-title" class="cg-input cg-title-input" placeholder="画作标题（可选）" value="' + escapeHtml(d.title) + '" />' +
+    '<button type="button" id="btn-cg-clear-prompt" class="outline-btn" style="padding:5px 10px;font-size:12px;flex:0 0 auto;white-space:nowrap;" title="仅清空画作标题与生图提示词">🗑️ 清空提示词</button>' +
+    '</div>' +
+    '<textarea id="cg-prompt" rows="5" class="cg-textarea cg-prompt-area" placeholder="在这里直接输入生图提示词，或点上方按钮让 AI 根据想法生成...">' + escapeHtml(d.prompt) + '</textarea>' +
+    '</div>' +
+
+    '<div class="cg-section">' +
+    '<div class="cg-opts-row">' +
+    '<label class="cg-check">后端 <select id="cg-backend" class="cg-select">' +
+    '<option value="follow"' + (d.backend === 'follow' ? ' selected' : '') + '>跟随当前设置</option>' +
+    '<option value="comfyui"' + (d.backend === 'comfyui' ? ' selected' : '') + '>ComfyUI</option>' +
+    '<option value="novelai"' + (d.backend === 'novelai' ? ' selected' : '') + '>NovelAI</option>' +
+    '</select></label>' +
+    '<label class="cg-check">尺寸 <select id="cg-size-preset" class="cg-select">' +
+    '<option value="832x1216"' + (d.sizePreset === '832x1216' ? ' selected' : '') + '>竖 832×1216</option>' +
+    '<option value="1216x832"' + (d.sizePreset === '1216x832' ? ' selected' : '') + '>横 1216×832</option>' +
+    '<option value="1024x1024"' + (d.sizePreset === '1024x1024' ? ' selected' : '') + '>方 1024×1024</option>' +
+    '<option value="1024x1536"' + (d.sizePreset === '1024x1536' ? ' selected' : '') + '>大竖 1024×1536</option>' +
+    '<option value="1536x1024"' + (d.sizePreset === '1536x1024' ? ' selected' : '') + '>大横 1536×1024</option>' +
+    '<option value="custom"' + (d.sizePreset === 'custom' ? ' selected' : '') + '>自定义</option>' +
+    '</select></label>' +
+    '<input type="number" id="cg-width" class="cg-input cg-num" min="256" max="2048" step="64" value="' + escapeHtml(String(d.width)) + '" title="宽度" />' +
+    '<span class="hint" style="margin:0;">×</span>' +
+    '<input type="number" id="cg-height" class="cg-input cg-num" min="256" max="2048" step="64" value="' + escapeHtml(String(d.height)) + '" title="高度" />' +
+    '<button type="button" id="btn-cg-swap-size" class="outline-btn" style="padding:4px 8px;font-size:12px;" title="互换宽高">⇄</button>' +
+    '<label class="cg-check">张数 <select id="cg-count" class="cg-select">' +
+    '<option value="1"' + (d.count === 1 ? ' selected' : '') + '>1 张</option>' +
+    '<option value="2"' + (d.count === 2 ? ' selected' : '') + '>2 张</option>' +
+    '<option value="3"' + (d.count === 3 ? ' selected' : '') + '>3 张</option>' +
+    '<option value="4"' + (d.count === 4 ? ' selected' : '') + '>4 张</option>' +
+    '</select></label>' +
+    '<input type="text" id="cg-seed" class="cg-input" style="width:128px;" placeholder="Seed（留空随机）" value="' + escapeHtml(d.seed) + '" />' +
+    '</div>' +
+    '<div class="cg-actions">' +
+    '<span class="hint" style="margin:0;">作品独立保存在「自定义画作」分组，不混入章节正文；多张会自动合并为同一卡片多版本</span>' +
+    '<div class="cg-actions-right">' +
+    '<button type="button" id="btn-cg-clear" class="outline-btn" style="padding:6px 12px;font-size:12.5px;">清空输入</button>' +
+    '<button type="button" id="btn-cg-submit" class="primary-btn" style="padding:6px 16px;font-size:13px;">🎨 开始画图</button>' +
+    '</div></div></div></div>';
+}
+
+function compressImageFileToDataUrl(file, maxSide = 1280, quality = 0.88) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const src = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => resolve({ dataUrl: src, width: 0, height: 0 });
+      img.onload = () => {
+        const ow = img.naturalWidth || img.width || 0;
+        const oh = img.naturalHeight || img.height || 0;
+        if (!ow || !oh) { resolve({ dataUrl: src, width: 0, height: 0 }); return; }
+        const scale = Math.min(1, maxSide / Math.max(ow, oh));
+        const tw = Math.max(1, Math.round(ow * scale));
+        const th = Math.max(1, Math.round(oh * scale));
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, tw, th);
+          const outUrl = canvas.toDataURL('image/jpeg', quality);
+          resolve({ dataUrl: outUrl, width: ow, height: oh });
+        } catch {
+          resolve({ dataUrl: src, width: ow, height: oh });
+        }
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+const webGalleryState = {
+  site: 'danbooru',
+  sort: 'hot',
+  query: '',
+  page: 1,
+  cursors: [''],
+  items: [],
+  loading: false,
+  picking: false,
+};
+
+function toStProxyUrl(rawUrl) {
+  let origin = '';
+  try {
+    const topWin = _getStTop();
+    if (topWin?.location?.origin && topWin.location.origin !== 'null') origin = topWin.location.origin;
+  } catch {}
+  return origin + '/proxy/' + encodeURIComponent(rawUrl);
+}
+
+function toWebGalleryImgUrl(rawUrl, preferDirect = false) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\/cdn\.donmai\.us\//i.test(u)) {
+    return 'https://i0.wp.com/' + u.replace(/^https?:\/\//i, '');
+  }
+  return preferDirect ? u : toStProxyUrl(u);
+}
+
+async function fetchWebGalleryResponse(url, preferDirect = false) {
+  const tryDirect = async () => {
+    const res = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res;
+  };
+  const tryProxy = async () => {
+    const res = await _stFetch(toStProxyUrl(url), { method: 'GET', cache: 'no-store' });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      if (/CORS proxy is disabled/i.test(errTxt)) {
+        throw new Error('酒馆未开启跨域代理（config.yaml 需设 enableCorsProxy: true）');
+      }
+      throw new Error('HTTP ' + res.status);
+    }
+    return res;
+  };
+  if (preferDirect) {
+    try { return await tryDirect(); } catch (e1) {
+      try { return await tryProxy(); } catch { throw e1; }
+    }
+  }
+  try { return await tryProxy(); } catch (e1) {
+    try { return await tryDirect(); } catch { throw e1; }
+  }
+}
+
+async function loadRemoteImageAsRefDataUrl(imgUrl, maxSide = 1280, quality = 0.88, preferDirect = false) {
+  const cleanUrl = String(imgUrl || '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) throw new Error('仅支持 http/https 图片链接');
+  const fetchTarget = /^https?:\/\/cdn\.donmai\.us\//i.test(cleanUrl)
+    ? ('https://i0.wp.com/' + cleanUrl.replace(/^https?:\/\//i, ''))
+    : cleanUrl;
+  const res = await fetchWebGalleryResponse(fetchTarget, preferDirect || fetchTarget !== cleanUrl);
+  const blob = await res.blob();
+  if (!blob || !blob.size) throw new Error('图片内容为空');
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解码失败，可能不是有效图片直链'));
+      img.onload = () => {
+        const ow = img.naturalWidth || img.width || 0;
+        const oh = img.naturalHeight || img.height || 0;
+        if (!ow || !oh) { reject(new Error('无法读取图片尺寸')); return; }
+        const scale = Math.min(1, maxSide / Math.max(ow, oh));
+        const tw = Math.max(1, Math.round(ow * scale));
+        const th = Math.max(1, Math.round(oh * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, tw, th);
+        resolve({ dataUrl: canvas.toDataURL('image/jpeg', quality), width: ow, height: oh });
+      };
+      img.src = objUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '', page = 1, cursor = '' } = {}) {
+  const tokens = String(query || '').trim().split(/\s+/).filter(Boolean);
+  let apiUrl = '';
+  let tagTruncated = false;
+  let preferDirect = false;
+
+  if (site === 'danbooru' || site === 'safebooru_d') {
+    preferDirect = true;
+    const host = site === 'safebooru_d' ? 'https://safebooru.donmai.us' : 'https://danbooru.donmai.us';
+    const finalTags = tokens.slice(0, 2);
+    if (tokens.length > 2) tagTruncated = true;
+    if (finalTags.length < 2) {
+      if (sort === 'hot') finalTags.push('order:rank');
+      else if (sort === 'fav') finalTags.push('order:favcount');
+      else if (sort === 'random') finalTags.push('order:random');
+    }
+    const randSalt = sort === 'random' ? ('&_r=' + Date.now()) : '';
+    apiUrl = host + '/posts.json?limit=24&page=' + Math.max(1, page) + (finalTags.length ? ('&tags=' + encodeURIComponent(finalTags.join(' '))) : '') + randSalt;
+  } else if (site === 'civitai') {
+    preferDirect = true;
+    const cSort = sort === 'latest' ? 'Newest' : (sort === 'fav' ? 'Most Collected' : 'Most Reactions');
+    const cPeriods = ['Day', 'Week', 'Month', 'Year', 'AllTime'];
+    const cPeriod = sort === 'random' ? cPeriods[Math.floor(Math.random() * cPeriods.length)] : (sort === 'latest' ? '' : 'Week');
+    apiUrl = 'https://civitai.com/api/v1/images?limit=24&sort=' + encodeURIComponent(cSort) +
+      (cPeriod ? ('&period=' + encodeURIComponent(cPeriod)) : '') +
+      (cursor ? ('&cursor=' + encodeURIComponent(cursor)) : '');
+  } else if (site === 'yandere') {
+    const finalTags = [...tokens];
+    if (sort === 'hot' || sort === 'fav') finalTags.push('order:score');
+    else if (sort === 'random') finalTags.push('order:random');
+    apiUrl = 'https://yande.re/post.json?limit=24&page=' + Math.max(1, page) + (finalTags.length ? ('&tags=' + encodeURIComponent(finalTags.join(' '))) : '');
+  } else if (site === 'safebooru') {
+    const finalTags = [...tokens];
+    if (sort === 'hot' || sort === 'fav') finalTags.push('sort:score:desc');
+    const effectivePid = sort === 'random' ? Math.floor(Math.random() * 80) : Math.max(0, page - 1);
+    apiUrl = 'https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=24&pid=' + effectivePid + (finalTags.length ? ('&tags=' + encodeURIComponent(finalTags.join(' '))) : '');
+  } else {
+    throw new Error('未知图库站点: ' + site);
+  }
+
+  const res = await fetchWebGalleryResponse(apiUrl, preferDirect);
+  const text = await res.text();
+  let rawList = [];
+  let nextCursor = '';
+  if (text.trim()) {
+    const parsed = JSON.parse(text);
+    nextCursor = String(parsed?.metadata?.nextCursor || '');
+    rawList = Array.isArray(parsed)
+      ? parsed
+      : (Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed?.post) ? parsed.post : []));
+  }
+  const items = [];
+  for (const p of rawList) {
+    if (!p || typeof p !== 'object') continue;
+    let previewUrl = '';
+    let fullUrl = '';
+    let width = 0;
+    let height = 0;
+    let score = 0;
+    let tags = '';
+    if (site === 'danbooru' || site === 'safebooru_d') {
+      const ext = String(p.file_ext || '').toLowerCase();
+      if (['mp4', 'webm', 'zip', 'swf'].includes(ext)) continue;
+      previewUrl = p.preview_file_url || p.large_file_url || p.file_url || '';
+      fullUrl = p.large_file_url || p.file_url || previewUrl;
+      width = Number(p.image_width || 0);
+      height = Number(p.image_height || 0);
+      score = Number(p.score || 0);
+      tags = String(p.tag_string || '');
+    } else if (site === 'civitai') {
+      const rawU = String(p.url || '');
+      if (!rawU || /\.(mp4|webm)(\?|$)/i.test(rawU)) continue;
+      previewUrl = rawU.includes('/original=true/') ? rawU.replace('/original=true/', '/width=450/') : rawU;
+      fullUrl = rawU.includes('/original=true/') ? rawU.replace('/original=true/', '/width=1280/') : rawU;
+      width = Number(p.width || 0);
+      height = Number(p.height || 0);
+      score = Number((p.stats?.likeCount || 0) + (p.stats?.heartCount || 0));
+      tags = String(p.meta?.prompt || '');
+    } else if (site === 'yandere') {
+      previewUrl = p.preview_url || p.sample_url || p.jpeg_url || '';
+      fullUrl = p.sample_url || p.jpeg_url || p.file_url || previewUrl;
+      width = Number(p.width || 0);
+      height = Number(p.height || 0);
+      score = Number(p.score || 0);
+      tags = String(p.tags || '');
+    } else if (site === 'safebooru') {
+      previewUrl = p.preview_url || p.sample_url || p.file_url || '';
+      fullUrl = p.sample_url || p.file_url || previewUrl;
+      width = Number(p.width || 0);
+      height = Number(p.height || 0);
+      score = Number(p.score || 0);
+      tags = String(p.tags || '');
+    }
+    if (!previewUrl || !/^https?:\/\//i.test(previewUrl)) continue;
+    items.push({ id: String(p.id || items.length), site, direct: preferDirect, previewUrl, fullUrl, width, height, score, tags });
+  }
+  return { items, tagTruncated, nextCursor };
+}
+
+function renderWebGalleryGrid() {
+  const grid = $('#wg-grid');
+  if (!grid) return;
+  if (webGalleryState.loading) {
+    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:32px 10px;"><span class="spinner"></span><p style="margin-top:10px;">正在从图库加载图片...</p></div>';
+    return;
+  }
+  if (!webGalleryState.items.length) {
+    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:32px 10px;"><p>未找到图片，可尝试更换英文标签或切换图库站点</p></div>';
+    return;
+  }
+  grid.innerHTML = webGalleryState.items.map((it, idx) => {
+    const thumbSrc = toWebGalleryImgUrl(it.previewUrl, Boolean(it.direct));
+    const meta = (it.width && it.height ? (it.width + '×' + it.height) : '') + (it.score ? (' · ♥' + it.score) : '');
+    return '<div class="wg-card">' +
+      '<div class="wg-thumb-wrap" data-wg-preview="' + idx + '" title="点击查看大图">' +
+      '<img src="' + escapeHtml(thumbSrc) + '" alt="图库预览" class="wg-thumb" loading="lazy" referrerpolicy="no-referrer" />' +
+      (meta ? ('<span class="wg-badge">' + escapeHtml(meta) + '</span>') : '') +
+      '</div>' +
+      '<div class="wg-card-actions">' +
+      '<button type="button" class="outline-btn wg-btn" data-wg-pick="' + idx + '">📥 选图</button>' +
+      '<button type="button" class="primary-btn wg-btn" data-wg-reverse="' + idx + '">✨ 选图反推</button>' +
+      '</div>' +
+      '</div>';
+  }).join('');
+}
+
+async function loadWebGalleryPage(page = 1, resetCursors = false) {
+  webGalleryState.page = Math.max(1, page);
+  if (resetCursors || webGalleryState.page === 1) {
+    webGalleryState.cursors = [''];
+  }
+  const cursor = webGalleryState.cursors[webGalleryState.page - 1] || '';
+  webGalleryState.loading = true;
+  const statusEl = $('#wg-status');
+  const pageLabel = $('#wg-page-label');
+  if (pageLabel) pageLabel.textContent = '第 ' + webGalleryState.page + ' 页';
+  if ($('#btn-wg-prev')) $('#btn-wg-prev').disabled = webGalleryState.page <= 1;
+  if (statusEl) statusEl.textContent = '正在拉取图库列表...';
+  const bodyEl = $('#modal-web-gallery .wg-body');
+  if (bodyEl) bodyEl.scrollTop = 0;
+  renderWebGalleryGrid();
+  try {
+    const { items, tagTruncated, nextCursor } = await fetchWebGalleryItems({
+      site: webGalleryState.site,
+      sort: webGalleryState.sort,
+      query: webGalleryState.query,
+      page: webGalleryState.page,
+      cursor,
+    });
+    if (nextCursor) {
+      webGalleryState.cursors[webGalleryState.page] = nextCursor;
+    }
+    webGalleryState.items = items;
+    webGalleryState.loading = false;
+    if (statusEl) {
+      statusEl.textContent = '已加载 ' + items.length + ' 张（点击图片可放大预览；点「✨ 选图反推」一步到位）' +
+        (tagTruncated ? ' · 注：Danbooru 免费接口最多支持 2 个标签，已自动截取前 2 个' : '');
+    }
+    renderWebGalleryGrid();
+  } catch (err) {
+    webGalleryState.items = [];
+    webGalleryState.loading = false;
+    if (statusEl) statusEl.textContent = '加载失败：' + err.message;
+    renderWebGalleryGrid();
+  }
+}
+
+function openWebGalleryModal() {
+  const modal = $('#modal-web-gallery');
+  if (!modal) return;
+  if ($('#wg-site')) $('#wg-site').value = webGalleryState.site;
+  if ($('#wg-sort')) $('#wg-sort').value = webGalleryState.sort;
+  if ($('#wg-query')) $('#wg-query').value = webGalleryState.query;
+  modal.classList.remove('hidden');
+  if (!webGalleryState.items.length && !webGalleryState.loading) {
+    loadWebGalleryPage(1);
+  }
+}
+
+function getRefImageSignature(dataUrl) {
+  const s = String(dataUrl || '');
+  if (!s.startsWith('data:image/')) return '';
+  return s.length + ':' + s.slice(0, 64) + ':' + s.slice(-64);
+}
+
+function applyNewRefImageToDraft(d, { dataUrl = '', name = '', meta = '', forceClearOldPrompt = false } = {}) {
+  const prevSig = getRefImageSignature(d.refImageDataUrl);
+  const nextSig = getRefImageSignature(dataUrl);
+  const replacedExistingRef = Boolean(prevSig && nextSig && prevSig !== nextSig);
+  const promptFromOldRef = Boolean(d.promptRefSig && nextSig && d.promptRefSig !== nextSig);
+  let clearedOldPrompt = false;
+  if ((forceClearOldPrompt || replacedExistingRef || promptFromOldRef) && (String(d.prompt || '').trim() || String(d.title || '').trim())) {
+    d.prompt = '';
+    d.title = '';
+    d.promptRefSig = '';
+    if ($('#cg-prompt')) $('#cg-prompt').value = '';
+    if ($('#cg-title')) $('#cg-title').value = '';
+    clearedOldPrompt = true;
+  }
+  d.refImageDataUrl = dataUrl;
+  d.refImageName = name;
+  d.refImageMeta = meta;
+  return clearedOldPrompt;
+}
+
+async function pickWebGalleryItem(idx, autoReverse = false) {
+  if (webGalleryState.picking) return;
+  const it = webGalleryState.items[idx];
+  if (!it) return;
+  webGalleryState.picking = true;
+  showToast(autoReverse ? '正在拉取图片并准备反推...' : '正在拉取参考图...', 2400);
+  try {
+    const { dataUrl, width, height } = await loadRemoteImageAsRefDataUrl(it.fullUrl || it.previewUrl, 1280, 0.88, Boolean(it.direct));
+    const d = saveCustomDrawDraftFromDom();
+    const clearedOld = applyNewRefImageToDraft(d, {
+      dataUrl,
+      name: it.site + '_' + it.id + '.jpg',
+      meta: (width && height) ? (width + '×' + height) : '',
+      forceClearOldPrompt: Boolean(autoReverse),
+    });
+    $('#modal-web-gallery')?.classList.add('hidden');
+    renderGalleryGrid();
+    if (autoReverse) {
+      await handleCustomAiPrompt();
+    } else {
+      showToast(clearedOld ? '已换入新参考图（已自动清空旧图提示词）' : '已选入参考图，可点「✨ AI 看图反推 / 润色」', 2400);
+    }
+  } catch (err) {
+    showToast('拉取失败: ' + err.message, 3600);
+  } finally {
+    webGalleryState.picking = false;
+  }
+}
+
+async function pickDirectImageUrl(rawUrl, autoReverse = false) {
+  const cleanUrl = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    showToast('请输入以 http:// 或 https:// 开头的图片直链', 2400);
+    return;
+  }
+  if (webGalleryState.picking) return;
+  webGalleryState.picking = true;
+  showToast('正在拉取直链图片...', 2400);
+  try {
+    const { dataUrl, width, height } = await loadRemoteImageAsRefDataUrl(cleanUrl, 1280, 0.88);
+    const d = saveCustomDrawDraftFromDom();
+    const baseName = cleanUrl.split('?')[0].split('/').pop() || 'web_ref.jpg';
+    const clearedOld = applyNewRefImageToDraft(d, {
+      dataUrl,
+      name: baseName.slice(0, 48),
+      meta: (width && height) ? (width + '×' + height) : '',
+      forceClearOldPrompt: Boolean(autoReverse),
+    });
+    $('#modal-web-gallery')?.classList.add('hidden');
+    renderGalleryGrid();
+    if (autoReverse) {
+      await handleCustomAiPrompt();
+    } else {
+      showToast(clearedOld ? '已拉取新参考图（已自动清空旧图提示词）' : '已拉取参考图，可点「✨ AI 看图反推 / 润色」', 2400);
+    }
+  } catch (err) {
+    showToast('拉取直链失败: ' + err.message, 3600);
+  } finally {
+    webGalleryState.picking = false;
+  }
+}
+
+async function handleCustomAiPrompt() {
+  if (state._cgAiBusy) return;
+  const d = saveCustomDrawDraftFromDom();
+  const curCh = state.currentChapter;
+  const chapterText = (!galleryStandaloneMode && d.useChapterText && curCh && Array.isArray(curCh.paragraphs) && curCh.paragraphs.length)
+    ? ('【' + (curCh.title || ('第 ' + (state.currentChapterIdx + 1) + ' 章')) + '】\n' + curCh.paragraphs.join('\n')).trim()
+    : '';
+  if (!d.idea.trim() && !d.prompt.trim() && !d.refImageDataUrl && !chapterText) {
+    showToast('请先上传参考图、勾选看本章正文，或输入画面想法 / 已有提示词', 2400);
+    return;
+  }
+  const usedRefSig = getRefImageSignature(d.refImageDataUrl);
+  const effectiveExistingPrompt = (usedRefSig && d.promptRefSig && d.promptRefSig !== usedRefSig) ? '' : d.prompt;
+  state._cgAiBusy = true;
+  const btn = $('#btn-cg-ai-prompt');
+  if (btn) { btn.disabled = true; btn.textContent = d.refImageDataUrl ? '⏳ AI 反推中...' : '⏳ AI 编写中...'; }
+  try {
+    const res = await generateCustomPromptViaAI({
+      idea: d.idea,
+      bookCharacters: galleryStandaloneMode ? [] : (state.currentBook?.characters || []),
+      useDna: galleryStandaloneMode ? false : d.useDna,
+      chapterText,
+      lang: d.lang,
+      existingPrompt: effectiveExistingPrompt,
+      refImageDataUrl: d.refImageDataUrl || '',
+      customSystemPrompt: (d.showPresetEditor && !String(d.lang).startsWith('st:')) ? d.presetDraftText : '',
+    });
+    const out = typeof res === 'string' ? res : String(res?.prompt || '').trim();
+    const outTitle = typeof res === 'object' ? String(res?.title || '').trim() : '';
+    const dnaNames = typeof res === 'object' && Array.isArray(res?.matchedDnaNames) ? res.matchedDnaNames : [];
+    if (!out) throw new Error('AI 未返回有效提示词');
+    d.prompt = out;
+    d.promptRefSig = usedRefSig;
+    if ($('#cg-prompt')) $('#cg-prompt').value = out;
+    if (outTitle && (!d.title.trim() || !effectiveExistingPrompt)) {
+      d.title = outTitle;
+      if ($('#cg-title')) $('#cg-title').value = outTitle;
+    }
+    const tags = [];
+    if (chapterText) tags.push('本章正文');
+    if (dnaNames.length) tags.push('DNA：' + dnaNames.join('、'));
+    showToast(tags.length ? ('✨ 已生成提示词（已带入' + tags.join(' + ') + '）') : '✨ AI 已生成提示词，可直接修改后画图', 2800);
+  } catch (err) {
+    showToast('AI 写词失败: ' + err.message, 4000);
+  } finally {
+    state._cgAiBusy = false;
+    const b2 = $('#btn-cg-ai-prompt');
+    if (b2) { b2.disabled = false; b2.textContent = d.refImageDataUrl ? '✨ AI 看图反推 / 润色' : '✨ AI 生成 / 润色提示词'; }
+  }
+}
+
+async function startCustomGalleryGeneration() {
+  const book = getActiveGalleryBook();
+  if (!book) return;
+  const d = saveCustomDrawDraftFromDom();
+  const prompt = d.prompt.trim();
+  if (!prompt) {
+    showToast('请先输入生图提示词（或点 AI 生成）', 2400);
+    return;
+  }
+  const snappedW = Math.max(256, Math.min(2048, Math.round((Number(d.width) || 832) / 64) * 64));
+  const snappedH = Math.max(256, Math.min(2048, Math.round((Number(d.height) || 1216) / 64) * 64));
+  const count = Math.max(1, Math.min(4, Number(d.count) || 1));
+  const rawSeed = String(d.seed || '').trim();
+  const fixedSeed = rawSeed && /^\d+$/.test(rawSeed) ? Number(rawSeed) : null;
+  const titleBase = d.title.trim() || (d.idea.trim() || prompt).slice(0, 18);
+  const illId = 'custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+
+  const rec = {
+    id: illId,
+    title: titleBase,
+    basePrompt: prompt,
+    flatPrompt: prompt,
+    characters: [],
+    size: { width: snappedW, height: snappedH },
+    paragraphIndex: -1,
+    status: getImageGenPendingCount() > 0 ? 'queued' : 'generating',
+    isCustom: true,
+    createdAt: new Date().toISOString(),
+    versions: [],
+    activeVersion: 0,
+  };
+
+  const bucket = await getGalleryBucket(book.id, CUSTOM_GALLERY_CH_IDX);
+  bucket.illustrations.unshift(rec);
+  await saveChapter(book.id, CUSTOM_GALLERY_CH_IDX, bucket);
+  setLiveImgStatus(book.id, CUSTOM_GALLERY_CH_IDX, illId, rec.status);
+
+  // Switch to queue tab so user immediately sees progress
+  galleryScope = 'queue';
+  $('#gal-tab-all')?.classList.remove('active');
+  $('#gal-tab-chapters')?.classList.remove('active');
+  $('#gal-tab-custom')?.classList.remove('active');
+  $('#gal-tab-queue')?.classList.add('active');
+  await refreshGalleryData(true);
+  showToast('已加入生图队列（' + count + ' 张 · ' + snappedW + '×' + snappedH + '）', 2400);
+
+  // Run sequentially in background via shared image gen queue
+  (async () => {
+    try {
+      const effective = resolveEffectiveConfig({
+        ...state.readerConfig,
+        ...(d.backend !== 'follow' ? { mode: d.backend } : {}),
+      });
+      for (let i = 0; i < count; i++) {
+        const seedOverride = fixedSeed != null ? (fixedSeed + i) : undefined;
+        const gen = await enqueueImageGenSlot(() => {
+          const item = {
+            ...rec,
+            basePrompt: prompt,
+            flatPrompt: prompt,
+            characters: [],
+            forceSize: { width: snappedW, height: snappedH },
+            ...(seedOverride !== undefined ? { seed: seedOverride, forceSeed: seedOverride } : {}),
+          };
+          return effective.mode === 'comfyui'
+            ? generateViaComfyUI(effective, item, null)
+            : generateViaNovelAI(effective, item, null);
+        }, null, () => {
+          setLiveImgStatus(book.id, CUSTOM_GALLERY_CH_IDX, illId, 'generating');
+          if (!$('#modal-gallery')?.classList.contains('hidden') && galleryScope === 'queue') {
+            refreshGalleryData(true).catch(() => {});
+          }
+        });
+        const newImgId = await saveImageBlob(book.id, gen.blob);
+        const curBucket = await getGalleryBucket(book.id, CUSTOM_GALLERY_CH_IDX);
+        const targetRec = (curBucket.illustrations || []).find((x) => x.id === illId);
+        if (!targetRec) break;
+        const vers = ensureIllVersions(targetRec);
+        vers.push({
+          imageId: newImgId,
+          genMeta: gen.meta,
+          prompt,
+          flatPrompt: prompt,
+          basePrompt: prompt,
+          characters: [],
+          createdAt: new Date().toISOString(),
+        });
+        applyIllActiveVersion(targetRec, vers.length - 1);
+        targetRec.status = 'done';
+        delete targetRec.error;
+        await saveChapter(book.id, CUSTOM_GALLERY_CH_IDX, curBucket);
+      }
+      setLiveImgStatus(book.id, CUSTOM_GALLERY_CH_IDX, illId, '');
+      await refreshGalleryData(true);
+      showToast('自定义画作「' + titleBase + '」已完成（' + count + ' 版）', 3000);
+    } catch (err) {
+      setLiveImgStatus(book.id, CUSTOM_GALLERY_CH_IDX, illId, '');
+      const curBucket = await getGalleryBucket(book.id, CUSTOM_GALLERY_CH_IDX);
+      const targetRec = (curBucket.illustrations || []).find((x) => x.id === illId);
+      if (targetRec && !targetRec.imageId) {
+        targetRec.status = 'error';
+        targetRec.error = err.message || String(err);
+        await saveChapter(book.id, CUSTOM_GALLERY_CH_IDX, curBucket);
+      }
+      await refreshGalleryData(true);
+      showToast('自定义画图失败: ' + (err.message || err), 4500);
+    }
+  })();
+}
+
 function getGalleryTargetClearChIdx() {
+  if (galleryScope === 'custom') return CUSTOM_GALLERY_CH_IDX;
   if (galleryScope === 'chapters' && galleryActiveAlbumChIdx != null) return Number(galleryActiveAlbumChIdx);
   if (galleryScope === 'all' && galleryChapterFilter !== 'all') return Number(galleryChapterFilter);
   return state.currentChapterIdx >= 0 ? Number(state.currentChapterIdx) : null;
@@ -1316,11 +2093,15 @@ function updateGalleryClearChBtn() {
   const btn = $('#btn-clear-ch-imgs');
   if (!btn) return;
   const targetIdx = getGalleryTargetClearChIdx();
-  if (targetIdx == null || targetIdx < 0) {
+  if (targetIdx == null || targetIdx < CUSTOM_GALLERY_CH_IDX) {
     btn.classList.add('hidden');
     return;
   }
   btn.classList.remove('hidden');
+  if (isCustomGalleryCh(targetIdx)) {
+    btn.textContent = '🗑️ 清空自定义画作';
+    return;
+  }
   const isCur = targetIdx === Number(state.currentChapterIdx);
   btn.textContent = isCur ? '🗑️ 清空本章图片' : ('🗑️ 清空第 ' + (targetIdx + 1) + ' 章图片');
 }
@@ -1329,7 +2110,7 @@ async function clearChapterIllustrations(targetChIdx = null) {
   const book = state.currentBook;
   if (!book) return;
   const chIdx = targetChIdx != null ? Number(targetChIdx) : getGalleryTargetClearChIdx();
-  if (chIdx == null || Number.isNaN(chIdx) || chIdx < 0) {
+  if (chIdx == null || Number.isNaN(chIdx) || chIdx < CUSTOM_GALLERY_CH_IDX) {
     showToast('当前未选中可清空的章节', 2200);
     return;
   }
@@ -1340,7 +2121,7 @@ async function clearChapterIllustrations(targetChIdx = null) {
   for (const ill of ills) {
     for (const imgId of collectIllImageIds(ill)) imgIds.push(imgId);
   }
-  const chTitle = (book.chapters?.[chIdx]?.title) || ('第 ' + (chIdx + 1) + ' 章');
+  const chTitle = isCustomGalleryCh(chIdx) ? CUSTOM_GALLERY_TITLE : ((book.chapters?.[chIdx]?.title) || ('第 ' + (chIdx + 1) + ' 章'));
   if (ills.length === 0 && imgIds.length === 0) {
     showToast('「' + chTitle + '」目前没有已生成的插图', 2200);
     return;
@@ -1404,7 +2185,7 @@ async function clearChapterIllustrations(targetChIdx = null) {
 }
 
 async function clearAllBookIllustrations() {
-  const book = state.currentBook;
+  const book = getActiveGalleryBook();
   if (!book) return;
   const artMap = await _loadBookArt(book.id);
   const allImgIds = [];
@@ -1447,26 +2228,31 @@ async function clearAllBookIllustrations() {
       _artCache.set(book.id, cleanedArt);
       await _uploadJsonFile('nr_' + book.id + '_art.json', cleanedArt);
     });
-    _bookAutoCoverCache.delete(book.id);
-    if (book.coverImageId && allImgIds.includes(book.coverImageId)) book.coverImageId = '';
+    if (book.isStandaloneStudio) {
+      await refreshGalleryData(true);
+      showToast('已清空独立画室全部 ' + allImgIds.length + ' 张图片', 3000);
+    } else {
+      _bookAutoCoverCache.delete(book.id);
+      if (book.coverImageId && allImgIds.includes(book.coverImageId)) book.coverImageId = '';
 
-    book.chapters = (book.chapters || []).map((c) => ({ ...c, illustrationCount: 0 }));
-    book.totalIllustrations = 0;
-    await saveBookMeta(book);
-    state.currentBook = book;
+      book.chapters = (book.chapters || []).map((c) => ({ ...c, illustrationCount: 0 }));
+      book.totalIllustrations = 0;
+      await saveBookMeta(book);
+      state.currentBook = book;
 
-    if (state.currentChapterIdx >= 0) {
-      state.currentChapter = await getChapter(book.id, state.currentChapterIdx);
-      $('#chapter-ledger-badge')?.classList.add('hidden');
-      await renderChapterBody();
+      if (state.currentChapterIdx >= 0) {
+        state.currentChapter = await getChapter(book.id, state.currentChapterIdx);
+        $('#chapter-ledger-badge')?.classList.add('hidden');
+        await renderChapterBody();
+      }
+      renderToc($('#toc-search')?.value || '');
+      await openGalleryModal();
+      showToast('已清空本书全部 ' + allImgIds.length + ' 张插图（正文与 DNA 档案已保留）', 3500);
     }
-    renderToc($('#toc-search')?.value || '');
-    await openGalleryModal();
-    showToast('已清空本书全部 ' + allImgIds.length + ' 张插图（正文与 DNA 档案已保留）', 3500);
   } catch (err) {
     showToast('清空失败：' + (err?.message || err), 4000);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '🗑️ 清空本书所有图片'; }
+    if (btn) { btn.disabled = false; btn.textContent = book.isStandaloneStudio ? '🗑️ 清空画室图片' : '🗑️ 清空本书所有图片'; }
   }
 }
 
@@ -1507,9 +2293,13 @@ function updateGalleryQueueTabBadge() {
 }
 
 async function refreshGalleryData(renderNow = true) {
-  const book = state.currentBook;
+  const book = getActiveGalleryBook();
   if (!book) return;
-  const artMap = await _loadBookArt(book.id);
+  const [artMap, bookDnaObj] = await Promise.all([
+    _loadBookArt(book.id),
+    (!book.isStandaloneStudio && typeof loadBookDna === 'function') ? loadBookDna(book.id).catch(() => ({ entries: {} })) : Promise.resolve({ entries: {} }),
+  ]);
+  state._galleryBookDnaEntries = book.isStandaloneStudio ? {} : (bookDnaObj?.entries || {});
   const items = [];
   const queue = [];
   const chKeySet = new Set(Object.keys(artMap || {}).map(Number).filter((n) => !Number.isNaN(n)));
@@ -1519,7 +2309,7 @@ async function refreshGalleryData(renderNow = true) {
 
   for (const chIdx of chKeys) {
     const chMeta = (book.chapters || []).find((c) => c.index === chIdx);
-    const chTitle = chMeta?.title || ('第 ' + (chIdx + 1) + ' 章');
+    const chTitle = isCustomGalleryCh(chIdx) ? CUSTOM_GALLERY_TITLE : (chMeta?.title || ('第 ' + (chIdx + 1) + ' 章'));
     const isLiveCur = state.currentChapter && Number(state.currentChapterIdx) === chIdx;
     const ills = isLiveCur && Array.isArray(state.currentChapter.illustrations)
       ? state.currentChapter.illustrations
@@ -1583,22 +2373,57 @@ function startGalleryAutoRefresh() {
 
 async function openGalleryModal() {
   if (!state.currentBook) return;
+  galleryStandaloneMode = false;
   galleryScope = 'all';
   galleryChapterFilter = 'all';
   galleryActiveAlbumChIdx = null;
+  if ($('#gallery-modal-title')) $('#gallery-modal-title').textContent = '本书插图画廊';
+  if ($('#gal-tab-all')) $('#gal-tab-all').textContent = '🖼️ 全部图片';
+  $('#gal-tab-chapters')?.classList.remove('hidden');
+  $('#gal-ch-filter')?.classList.remove('hidden');
+  $('#btn-clear-ch-imgs')?.classList.remove('hidden');
   const clearChBtn = $('#btn-clear-ch-imgs');
   if (clearChBtn) clearChBtn.onclick = () => clearChapterIllustrations();
   const clearBtn = $('#btn-clear-all-book-imgs');
-  if (clearBtn) clearBtn.onclick = clearAllBookIllustrations;
+  if (clearBtn) {
+    clearBtn.textContent = '🗑️ 清空本书所有图片';
+    clearBtn.onclick = clearAllBookIllustrations;
+  }
   $('#gal-tab-all')?.classList.add('active');
   $('#gal-tab-chapters')?.classList.remove('active');
   $('#gal-tab-queue')?.classList.remove('active');
+  $('#gal-tab-custom')?.classList.remove('active');
   $('#modal-gallery').classList.remove('hidden');
   $('#gallery-grid').className = '';
   $('#gallery-grid').innerHTML = '<p class="hint" style="text-align:center;padding:24px 0;">正在加载全书插图...</p>';
 
   await refreshGalleryData(false);
   populateGalleryChapterFilter();
+  renderGalleryGrid();
+  startGalleryAutoRefresh();
+}
+
+async function openStandaloneStudioGallery() {
+  galleryStandaloneMode = true;
+  galleryScope = 'custom';
+  galleryChapterFilter = 'all';
+  galleryActiveAlbumChIdx = null;
+  if ($('#gallery-modal-title')) $('#gallery-modal-title').textContent = '🎨 独立画室 · 自定义画图';
+  if ($('#gal-tab-all')) $('#gal-tab-all').textContent = '🖼️ 全部画作';
+  $('#gal-tab-chapters')?.classList.add('hidden');
+  $('#gal-ch-filter')?.classList.add('hidden');
+  $('#btn-clear-ch-imgs')?.classList.add('hidden');
+  const clearBtn = $('#btn-clear-all-book-imgs');
+  if (clearBtn) {
+    clearBtn.textContent = '🗑️ 清空画室图片';
+    clearBtn.onclick = clearAllBookIllustrations;
+  }
+  $('#gal-tab-all')?.classList.remove('active');
+  $('#gal-tab-chapters')?.classList.remove('active');
+  $('#gal-tab-queue')?.classList.remove('active');
+  $('#gal-tab-custom')?.classList.add('active');
+  $('#modal-gallery').classList.remove('hidden');
+  await refreshGalleryData(false);
   renderGalleryGrid();
   startGalleryAutoRefresh();
 }
@@ -1621,7 +2446,7 @@ function populateGalleryChapterFilter() {
   const opts = ['<option value="all">全部章节 (' + galleryItemsCache.length + ')</option>'];
   for (const g of groups) {
     const curMark = g.chapterIdx === state.currentChapterIdx ? ' · 当前' : '';
-    const label = '第 ' + (g.chapterIdx + 1) + ' 章 (' + g.items.length + '张)' + curMark;
+    const label = isCustomGalleryCh(g.chapterIdx) ? (CUSTOM_GALLERY_TITLE + ' (' + g.items.length + '张)') : ('第 ' + (g.chapterIdx + 1) + ' 章 (' + g.items.length + '张)' + curMark);
     opts.push('<option value="' + g.chapterIdx + '">' + escapeHtml(label) + '</option>');
   }
   sel.innerHTML = opts.join('');
@@ -1651,7 +2476,7 @@ function renderGalleryCardHtml(item, idx) {
   return '<div class="gallery-item" data-gal-open="' + item.chapterIdx + ':' + escapeHtml(item.ill.id) + '">' +
     '<img src="' + escapeHtml(item.url) + '" alt="' + escapeHtml(item.ill.title || '插图') + '" loading="lazy" />' +
     '<div class="gallery-item-cap">' +
-    '<div class="gallery-item-ch">第 ' + (item.chapterIdx + 1) + ' 章</div>' +
+    '<div class="gallery-item-ch' + (isCustomGalleryCh(item.chapterIdx) ? ' is-custom' : '') + '">' + escapeHtml(formatGalleryChLabel(item.chapterIdx)) + '</div>' +
     '<div class="gallery-item-title">' + escapeHtml(item.ill.title || ('插图 #' + (idx + 1))) + '</div>' +
     '</div></div>';
 }
@@ -1661,6 +2486,15 @@ function renderGalleryGrid() {
   const grid = $('#gallery-grid');
   const filterSel = $('#gal-ch-filter');
   const groups = getGalleryChapterGroups();
+
+  if (galleryScope === 'custom') {
+    if (filterSel) filterSel.classList.add('hidden');
+    const customItems = galleryItemsCache.filter((x) => isCustomGalleryCh(x.chapterIdx));
+    $('#gallery-count-hint').textContent = '自定义画作 ' + customItems.length + ' 张';
+    grid.className = '';
+    grid.innerHTML = renderCustomDrawPanelHtml();
+    return;
+  }
 
   if (galleryScope === 'queue') {
     if (filterSel) filterSel.classList.add('hidden');
@@ -1682,6 +2516,7 @@ function renderGalleryGrid() {
       '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
       ((pendingCnt + errCnt) > 0 ? '<button type="button" class="primary-btn compact" data-gal-queue-resume="1" style="padding:3px 10px;font-size:12px;">🎨 全部继续画</button>' : '') +
       ((genCnt + queuedCnt > 0 || preloadMgr.imgRunning || state.genAbort) ? '<button type="button" class="outline-btn" data-gal-queue-stop="1" style="padding:3px 10px;font-size:12px;color:var(--danger,#ef4444);">⏹ 停止队列</button>' : '') +
+      (galleryQueueCache.length > 0 ? '<button type="button" class="outline-btn" data-gal-queue-clear="1" style="padding:3px 10px;font-size:12px;color:var(--danger,#ef4444);">🗑️ 清空排队</button>' : '') +
       '<button type="button" class="outline-btn" data-gal-queue-refresh="1" style="padding:3px 10px;font-size:12px;">🔄 刷新状态</button>' +
       '</div>' +
       '</div>';
@@ -1704,13 +2539,13 @@ function renderGalleryGrid() {
         '<div class="gal-queue-main">' +
         '<div class="gal-queue-top">' +
         '<span class="gal-queue-badge ' + cls + '">' + label + '</span>' +
-        '<span class="gallery-item-ch">第 ' + (item.chapterIdx + 1) + ' 章</span>' +
+        '<span class="gallery-item-ch' + (isCustomGalleryCh(item.chapterIdx) ? ' is-custom' : '') + '">' + escapeHtml(formatGalleryChLabel(item.chapterIdx)) + '</span>' +
         '<span class="hint" style="margin:0;font-size:11px;">' + escapeHtml(item.chapterTitle) + '</span>' +
         '</div>' +
         '<div class="gal-queue-title">' + escapeHtml(item.ill?.title || ('插图 #' + (item.order + 1))) + '</div>' +
         errHtml +
         '</div>' +
-        '<button type="button" class="outline-btn" data-gal-jump-ch="' + item.chapterIdx + '" style="padding:4px 10px;font-size:12px;white-space:nowrap;">跳转本章</button>' +
+        (isCustomGalleryCh(item.chapterIdx) ? '' : '<button type="button" class="outline-btn" data-gal-jump-ch="' + item.chapterIdx + '" style="padding:4px 10px;font-size:12px;white-space:nowrap;">跳转本章</button>') +
         '</div>';
     }).join('');
     grid.innerHTML = summaryHtml + '<div class="gal-queue-list">' + rowsHtml + '</div>';
@@ -1733,7 +2568,7 @@ function renderGalleryGrid() {
       if (activeGroup) {
         const prevG = gIdx > 0 ? groups[gIdx - 1] : null;
         const nextG = gIdx < groups.length - 1 ? groups[gIdx + 1] : null;
-        $('#gallery-count-hint').textContent = '第 ' + (activeGroup.chapterIdx + 1) + ' 章 · ' + activeGroup.items.length + ' 张';
+        $('#gallery-count-hint').textContent = formatGalleryChLabel(activeGroup.chapterIdx) + ' · ' + activeGroup.items.length + ' 张';
         grid.className = '';
         grid.innerHTML =
           '<div class="gallery-ch-nav">' +
@@ -1765,7 +2600,7 @@ function renderGalleryGrid() {
         '<span class="gallery-album-pill">' + g.items.length + ' 张</span>' +
         '</div></div>' +
         '<div class="gallery-album-info">' +
-        '<div class="gallery-album-ch-num">第 ' + (g.chapterIdx + 1) + ' 章</div>' +
+        '<div class="gallery-album-ch-num">' + escapeHtml(formatGalleryChLabel(g.chapterIdx)) + '</div>' +
         '<div class="gallery-album-title">' + escapeHtml(g.chapterTitle) + '</div>' +
         '</div></div>';
     });
@@ -1809,7 +2644,7 @@ async function renderLightboxContent(ill, chIdx, chapterTitle = '') {
   if (!ill) return;
   const vers = ensureIllVersions(ill);
   const url = await getBlobUrl(ill.imageId);
-  $('#lb-title').textContent = chapterTitle ? ('第 ' + (chIdx + 1) + ' 章 · ' + (ill.title || '插图预览')) : (ill.title || '插图预览');
+  $('#lb-title').textContent = chapterTitle ? (formatGalleryChLabel(chIdx) + ' · ' + (ill.title || '插图预览')) : (ill.title || '插图预览');
   $('#lb-img').src = url;
   $('#btn-lb-download').href = url;
   $('#btn-lb-download').download = ill.id + (vers.length > 1 ? ('_v' + (ill.activeVersion + 1)) : '') + '.png';
@@ -1836,7 +2671,7 @@ async function renderLightboxContent(ill, chIdx, chapterTitle = '') {
       verBar.classList.add('hidden');
     }
   }
-  syncLightboxRegenButton(state.currentBook?.id, chIdx, ill.id);
+  syncLightboxRegenButton(getActiveGalleryBook()?.id, chIdx, ill.id);
   syncFullscreenViewer(ill, url, vers);
 }
 
@@ -1867,14 +2702,34 @@ async function openFullscreenViewer() {
   const url = await getBlobUrl(ill.imageId);
   const fs = $('#modal-img-fullscreen');
   if (!fs || !url) return;
+  fs.dataset.fsMode = 'lightbox';
   fs.classList.remove('hidden');
   syncFullscreenViewer(ill, url, vers);
+}
+
+function openFullscreenImageUrl(url, title) {
+  const fs = $('#modal-img-fullscreen');
+  if (!fs || !url) return;
+  fs.dataset.fsMode = 'single';
+  const img = $('#fs-img');
+  if (img) img.src = url;
+  const label = $('#fs-ver-label');
+  if (label) label.textContent = title || '参考图预览';
+  $('#btn-fs-prev')?.classList.add('hidden');
+  $('#btn-fs-next')?.classList.add('hidden');
+  const hint = $('#fs-hint');
+  if (hint) hint.textContent = '双指/双击缩放 · 单击退出';
+  fs.classList.remove('hidden');
+  if (typeof window.__nrResetFsZoom === 'function') window.__nrResetFsZoom();
 }
 
 function closeFullscreenViewer() {
   if (typeof window.__nrResetFsZoom === 'function') window.__nrResetFsZoom();
   const fs = $('#modal-img-fullscreen');
-  if (fs) fs.classList.add('hidden');
+  if (fs) {
+    delete fs.dataset.fsMode;
+    fs.classList.add('hidden');
+  }
 }
 
 async function updateIllCardVersionInPlace(rec) {
@@ -1905,7 +2760,7 @@ async function openLightboxFromGallery(chIdx, illId) {
   state.lightboxChapterIdx = chIdx;
   state.lightboxChapterTitle = hit.chapterTitle || '';
   await renderLightboxContent(hit.ill, chIdx, hit.chapterTitle || '');
-  $('#btn-lb-jump').classList.toggle('hidden', chIdx === state.currentChapterIdx);
+  $('#btn-lb-jump').classList.toggle('hidden', isCustomGalleryCh(chIdx) || chIdx === state.currentChapterIdx);
   $('#modal-lightbox').classList.remove('hidden');
 }
 
@@ -1925,7 +2780,7 @@ async function switchIllVersion(illId, delta) {
 
 async function switchLightboxVersion(delta) {
   const ill = state.lightboxIll;
-  const book = state.currentBook;
+  const book = getActiveGalleryBook();
   if (!ill || !book) return;
   const vers = ensureIllVersions(ill);
   if (vers.length <= 1) return;
@@ -1933,7 +2788,7 @@ async function switchLightboxVersion(delta) {
   const savedScroll = lbBody ? lbBody.scrollTop : 0;
   applyIllActiveVersion(ill, (ill.activeVersion || 0) + delta);
   const targetChIdx = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
-  const targetCh = targetChIdx === state.currentChapterIdx ? state.currentChapter : await getChapter(book.id, targetChIdx);
+  const targetCh = await getGalleryBucket(book.id, targetChIdx);
   const targetRec = (targetCh.illustrations || []).find((x) => x.id === ill.id);
   if (targetRec && targetRec !== ill) {
     targetRec.versions = ill.versions;
@@ -1956,14 +2811,14 @@ async function switchLightboxVersion(delta) {
 
 async function deleteCurrentLightboxVersion() {
   const ill = state.lightboxIll;
-  const book = state.currentBook;
+  const book = getActiveGalleryBook();
   if (!ill || !book) return;
   const vers = ensureIllVersions(ill);
   if (vers.length <= 1) return deleteLightbox();
   const removed = vers.splice(ill.activeVersion, 1)[0];
   applyIllActiveVersion(ill, Math.min(ill.activeVersion, vers.length - 1));
   const targetChIdx = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
-  const targetCh = targetChIdx === state.currentChapterIdx ? state.currentChapter : await getChapter(book.id, targetChIdx);
+  const targetCh = await getGalleryBucket(book.id, targetChIdx);
   const targetRec = (targetCh.illustrations || []).find((x) => x.id === ill.id);
   if (targetRec && targetRec !== ill) {
     targetRec.versions = ill.versions;
@@ -2079,8 +2934,9 @@ async function openLightbox(illId) {
 
 async function regenerateLightbox() {
   const ill = state.lightboxIll;
-  if (!ill || !state.currentBook) return;
-  const targetBookId = state.currentBook.id;
+  const activeBook = getActiveGalleryBook();
+  if (!ill || !activeBook) return;
+  const targetBookId = activeBook.id;
   const targetChIdx = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
   const targetChTitle = state.lightboxChapterTitle || '';
   if (getLiveImgStatus(targetBookId, targetChIdx, ill.id)) return;
@@ -2089,11 +2945,11 @@ async function regenerateLightbox() {
     const lb = $('#modal-lightbox');
     if (!lb || lb.classList.contains('hidden')) return false;
     const curLbCh = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
-    return state.currentBook?.id === targetBookId && state.lightboxIll?.id === ill.id && curLbCh === targetChIdx;
+    return getActiveGalleryBook()?.id === targetBookId && state.lightboxIll?.id === ill.id && curLbCh === targetChIdx;
   };
   const syncCurrentLightboxBtn = () => {
     const curLbCh = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
-    syncLightboxRegenButton(state.currentBook?.id, curLbCh, state.lightboxIll?.id);
+    syncLightboxRegenButton(getActiveGalleryBook()?.id, curLbCh, state.lightboxIll?.id);
   };
 
   const lbQueued = getImageGenPendingCount() > 0;
@@ -2144,7 +3000,7 @@ async function regenerateLightbox() {
     });
     applyIllActiveVersion(ill, vers.length - 1);
     const isSameCur = state.currentBook?.id === targetBookId && targetChIdx === state.currentChapterIdx;
-    const targetCh = isSameCur ? state.currentChapter : await getChapter(targetBookId, targetChIdx);
+    const targetCh = await getGalleryBucket(targetBookId, targetChIdx);
     const targetRec = (targetCh.illustrations || []).find((x) => x.id === ill.id);
     if (targetRec && targetRec !== ill) {
       targetRec.versions = ill.versions;
@@ -2184,11 +3040,12 @@ async function regenerateLightbox() {
 
 async function deleteLightbox() {
   const ill = state.lightboxIll;
-  if (!ill) return;
+  const activeBook = getActiveGalleryBook();
+  if (!ill || !activeBook) return;
   const targetChIdx = state.lightboxChapterIdx != null ? state.lightboxChapterIdx : state.currentChapterIdx;
-  const targetCh = targetChIdx === state.currentChapterIdx ? state.currentChapter : await getChapter(state.currentBook.id, targetChIdx);
+  const targetCh = await getGalleryBucket(activeBook.id, targetChIdx);
   targetCh.illustrations = (targetCh.illustrations || []).filter((x) => x.id !== ill.id);
-  await saveChapter(state.currentBook.id, targetChIdx, targetCh);
+  await saveChapter(activeBook.id, targetChIdx, targetCh);
   galleryItemsCache = galleryItemsCache.filter((x) => !(x.chapterIdx === targetChIdx && x.ill.id === ill.id));
   if (!$('#modal-gallery').classList.contains('hidden')) renderGalleryGrid();
   for (const imgId of collectIllImageIds(ill)) await deleteImageBlob(imgId);

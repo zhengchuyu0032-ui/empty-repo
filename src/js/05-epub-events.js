@@ -1807,11 +1807,13 @@ function bindEvents() {
   $('#btn-open-gallery').addEventListener('click', openGalleryModal);
   $$('[data-gal-scope]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if ($('#cg-prompt')) saveCustomDrawDraftFromDom();
       galleryScope = btn.dataset.galScope;
       if (galleryScope === 'chapters') galleryActiveAlbumChIdx = null;
       $('#gal-tab-all')?.classList.toggle('active', galleryScope === 'all');
       $('#gal-tab-chapters')?.classList.toggle('active', galleryScope === 'chapters');
       $('#gal-tab-queue')?.classList.toggle('active', galleryScope === 'queue');
+      $('#gal-tab-custom')?.classList.toggle('active', galleryScope === 'custom');
       if (galleryScope === 'queue') { refreshGalleryData(true); } else { renderGalleryGrid(); }
     });
   });
@@ -1827,11 +1829,214 @@ function bindEvents() {
       const nextCols = getGalleryMasonryColCount();
       if (nextCols !== _galLastColCount) {
         _galLastColCount = nextCols;
-        if (!$('#modal-gallery')?.classList.contains('hidden')) renderGalleryGrid();
+        if (!$('#modal-gallery')?.classList.contains('hidden') && galleryScope !== 'custom') renderGalleryGrid();
       }
     }, 180);
   });
+  $('#gallery-grid').addEventListener('change', async (e) => {
+    if (e.target.id === 'cg-ref-file') {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const d = saveCustomDrawDraftFromDom();
+        const { dataUrl, width, height } = await compressImageFileToDataUrl(file, 1280, 0.88);
+        const clearedOld = applyNewRefImageToDraft(d, {
+          dataUrl,
+          name: file.name || '参考图',
+          meta: (width && height) ? (width + '×' + height) : '',
+        });
+        renderGalleryGrid();
+        showToast(clearedOld ? '已换入新参考图（已自动清空旧图提示词）' : '已载入参考图，点「✨ AI 看图反推 / 润色」即可反推提示词', 2400);
+      } catch (err) {
+        showToast('载入参考图失败：' + (err?.message || err), 3000);
+      }
+      return;
+    }
+    if (e.target.id === 'cg-size-preset') {
+      const mm = String(e.target.value || '').match(/^(\d+)x(\d+)$/);
+      if (mm) {
+        if ($('#cg-width')) $('#cg-width').value = mm[1];
+        if ($('#cg-height')) $('#cg-height').value = mm[2];
+      }
+      saveCustomDrawDraftFromDom();
+    } else if (e.target.id === 'cg-lang') {
+      const d = saveCustomDrawDraftFromDom();
+      d.presetDraftText = String(d.lang).startsWith('st:') ? '' : getCustomPolishPresetPrompt(d.lang);
+      state.readerConfig = saveReaderConfig({ customPolishPresetKey: d.lang });
+      if (d.showPresetEditor) {
+        renderGalleryGrid();
+      }
+    } else if (e.target.id?.startsWith('cg-')) {
+      saveCustomDrawDraftFromDom();
+    }
+  });
+  $('#gallery-grid').addEventListener('input', (e) => {
+    if (e.target.id === 'cg-width' || e.target.id === 'cg-height') {
+      const w = Number($('#cg-width')?.value);
+      const h = Number($('#cg-height')?.value);
+      const sel = $('#cg-size-preset');
+      if (sel) {
+        const key = w + 'x' + h;
+        sel.value = Array.from(sel.options).some((o) => o.value === key) ? key : 'custom';
+      }
+      saveCustomDrawDraftFromDom();
+    } else if (e.target.id?.startsWith('cg-')) {
+      saveCustomDrawDraftFromDom();
+    }
+  });
   $('#gallery-grid').addEventListener('click', async (e) => {
+    if (e.target.closest('#btn-cg-preset-toggle')) {
+      const d = saveCustomDrawDraftFromDom();
+      d.showPresetEditor = !d.showPresetEditor;
+      if (d.showPresetEditor && !String(d.lang).startsWith('st:')) {
+        d.presetDraftText = getCustomPolishPresetPrompt(d.lang);
+      }
+      renderGalleryGrid();
+      return;
+    }
+    if (e.target.closest('#btn-cg-preset-save')) {
+      const d = saveCustomDrawDraftFromDom();
+      const text = String($('#cg-preset-text')?.value || '').trim();
+      if (!text) {
+        showToast('预设内容不能为空', 2000);
+        return;
+      }
+      const nextMap = { ...(state.readerConfig?.customPolishPresets || {}), [d.lang]: text };
+      state.readerConfig = saveReaderConfig({ customPolishPresets: nextMap, customPolishPresetKey: d.lang });
+      d.presetDraftText = text;
+      renderGalleryGrid();
+      showToast('已保存当前润色预设', 2000);
+      return;
+    }
+    if (e.target.closest('#btn-cg-preset-reset')) {
+      const d = saveCustomDrawDraftFromDom();
+      const nextMap = { ...(state.readerConfig?.customPolishPresets || {}) };
+      delete nextMap[d.lang];
+      state.readerConfig = saveReaderConfig({ customPolishPresets: nextMap });
+      d.presetDraftText = getCustomPolishPresetPrompt(d.lang);
+      renderGalleryGrid();
+      showToast('已恢复默认润色预设', 2000);
+      return;
+    }
+    if (e.target.closest('#btn-cg-web-gallery')) {
+      openWebGalleryModal();
+      return;
+    }
+    if (e.target.closest('#btn-cg-upload-ref')) {
+      $('#cg-ref-file')?.click();
+      return;
+    }
+    if (e.target.closest('#btn-cg-remove-ref')) {
+      const d = saveCustomDrawDraftFromDom();
+      d.refImageDataUrl = '';
+      d.refImageName = '';
+      d.refImageMeta = '';
+      renderGalleryGrid();
+      return;
+    }
+    if (e.target.closest('#cg-ref-preview-box')) {
+      const d = getCustomDrawDraft();
+      if (d?.refImageDataUrl) {
+        const title = (d.refImageName || '参考图') + (d.refImageMeta ? (' · ' + d.refImageMeta) : '');
+        openFullscreenImageUrl(d.refImageDataUrl, title);
+      }
+      return;
+    }
+    if (e.target.closest('#btn-cg-ai-prompt')) {
+      await handleCustomAiPrompt();
+      return;
+    }
+    if (e.target.closest('#btn-cg-submit')) {
+      await startCustomGalleryGeneration();
+      return;
+    }
+    if (e.target.closest('#btn-cg-swap-size')) {
+      const wEl = $('#cg-width');
+      const hEl = $('#cg-height');
+      if (wEl && hEl) {
+        const tmp = wEl.value;
+        wEl.value = hEl.value;
+        hEl.value = tmp;
+        const key = wEl.value + 'x' + hEl.value;
+        const sel = $('#cg-size-preset');
+        if (sel) sel.value = Array.from(sel.options).some((o) => o.value === key) ? key : 'custom';
+        saveCustomDrawDraftFromDom();
+      }
+      return;
+    }
+    if (e.target.closest('#btn-cg-clear-prompt')) {
+      const d = saveCustomDrawDraftFromDom();
+      d.title = '';
+      d.prompt = '';
+      d.promptRefSig = '';
+      if ($('#cg-title')) $('#cg-title').value = '';
+      if ($('#cg-prompt')) $('#cg-prompt').value = '';
+      showToast('已清空标题与提示词', 1500);
+      return;
+    }
+    if (e.target.closest('#btn-cg-clear')) {
+      state.customGenDraft = null;
+      renderGalleryGrid();
+      return;
+    }
+    if (e.target.closest('[data-gal-queue-clear]')) {
+      const book = getActiveGalleryBook();
+      if (!book) return;
+      const targets = (galleryQueueCache || []).filter((x) => x && x.ill?.id);
+      if (!targets.length) {
+        showToast('当前队列已为空', 1500);
+        return;
+      }
+      if (!confirm('确定要清空当前队列中的 ' + targets.length + ' 项任务吗？（不会删除已生成的图片）')) return;
+      // 1) 停止正在跑的后台/当前生图任务并清空内存队列
+      if (state.genAbort) {
+        try { state.genAbort.abort(); } catch {}
+      }
+      if (typeof stopPreloadPipeline === 'function') stopPreloadPipeline(false);
+      if (Array.isArray(preloadMgr.imgQueue)) {
+        preloadMgr.imgQueue = preloadMgr.imgQueue.filter((q) => !q || q.bookId !== book.id);
+      }
+      const prefix = book.id + ':';
+      for (const k of Array.from(_liveImgStatusMap.keys())) {
+        if (k.startsWith(prefix)) _liveImgStatusMap.delete(k);
+      }
+      // 2) 按章节分组移除未完成的排队/待画/失败占位记录（保留已有版本图片的记录）
+      const byCh = new Map();
+      for (const t of targets) {
+        const chIdx = Number(t.chapterIdx);
+        if (!byCh.has(chIdx)) byCh.set(chIdx, new Set());
+        byCh.get(chIdx).add(t.ill.id);
+      }
+      let removedCnt = 0;
+      for (const [chIdx, idSet] of byCh.entries()) {
+        const isLiveCur = state.currentChapter && Number(state.currentChapterIdx) === chIdx;
+        const chData = isLiveCur ? state.currentChapter : await getGalleryBucket(book.id, chIdx);
+        if (!chData || !Array.isArray(chData.illustrations)) continue;
+        const nextIlls = [];
+        for (const ill of chData.illustrations) {
+          if (ill && idSet.has(ill.id)) {
+            const hasImgs = Array.isArray(ill.versions) && ill.versions.some((v) => v && (v.imageData || v.imageUrl || v.fileName || v.idbKey));
+            if (hasImgs) {
+              ill.status = 'done';
+              ill.error = '';
+              nextIlls.push(ill);
+            } else {
+              removedCnt++;
+            }
+          } else {
+            nextIlls.push(ill);
+          }
+        }
+        chData.illustrations = nextIlls;
+        await saveChapter(book.id, chIdx, chData);
+      }
+      if (typeof renderChapter === 'function' && state.currentChapter) renderChapter();
+      updateChapterPendingBar();
+      await refreshGalleryData(true);
+      showToast('已清空队列（移除 ' + removedCnt + ' 项未完成任务）', 2200);
+      return;
+    }
     if (e.target.closest('[data-gal-queue-refresh]')) {
       await refreshGalleryData(true);
       showToast('队列状态已刷新', 1200);
@@ -1842,7 +2047,7 @@ function bindEvents() {
         try { state.genAbort.abort(); } catch {}
       }
       if (typeof stopPreloadPipeline === 'function') stopPreloadPipeline(false);
-      const bid = state.currentBook?.id;
+      const bid = getActiveGalleryBook()?.id;
       if (bid) {
         const prefix = bid + ':';
         for (const k of Array.from(_liveImgStatusMap.keys())) {
@@ -1855,7 +2060,7 @@ function bindEvents() {
       return;
     }
     if (e.target.closest('[data-gal-queue-resume]')) {
-      const book = state.currentBook;
+      const book = getActiveGalleryBook();
       if (!book) return;
       const targets = (galleryQueueCache || []).filter((x) => x && (x.status === 'pending' || x.status === 'error'));
       if (!targets.length) {
@@ -1904,6 +2109,67 @@ function bindEvents() {
     openLightboxFromGallery(chIdx, illId);
   });
   $('#btn-lb-ver-prev')?.addEventListener('click', (e) => { e.preventDefault(); switchLightboxVersion(-1); });
+  $('#wg-site')?.addEventListener('change', (e) => {
+    webGalleryState.site = String(e.target?.value || 'danbooru');
+    loadWebGalleryPage(1, true);
+  });
+  $('#wg-sort')?.addEventListener('change', (e) => {
+    webGalleryState.sort = String(e.target?.value || 'hot');
+    loadWebGalleryPage(1, true);
+  });
+  $('#btn-wg-search')?.addEventListener('click', () => {
+    webGalleryState.query = String($('#wg-query')?.value || '').trim();
+    loadWebGalleryPage(1, true);
+  });
+  $('#wg-query')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      webGalleryState.query = String($('#wg-query')?.value || '').trim();
+      loadWebGalleryPage(1, true);
+    }
+  });
+  $('#btn-wg-prev')?.addEventListener('click', () => {
+    if (webGalleryState.page > 1 && !webGalleryState.loading) loadWebGalleryPage(webGalleryState.page - 1);
+  });
+  $('#btn-wg-random')?.addEventListener('click', () => {
+    if (webGalleryState.loading) return;
+    if (webGalleryState.site === 'civitai') {
+      const nextP = webGalleryState.cursors[webGalleryState.page] ? (webGalleryState.page + 1) : 1;
+      webGalleryState.sort = 'random';
+      if ($('#wg-sort')) $('#wg-sort').value = 'random';
+      loadWebGalleryPage(nextP, nextP === 1);
+    } else {
+      const randPage = Math.floor(Math.random() * 40) + 1;
+      loadWebGalleryPage(randPage);
+    }
+  });
+  $('#btn-wg-next')?.addEventListener('click', () => {
+    if (!webGalleryState.loading) loadWebGalleryPage(webGalleryState.page + 1);
+  });
+  $('#btn-wg-load-url')?.addEventListener('click', () => {
+    pickDirectImageUrl($('#wg-direct-url')?.value || '', false);
+  });
+  $('#wg-grid')?.addEventListener('click', (e) => {
+    const revEl = e.target.closest('[data-wg-reverse]');
+    if (revEl) {
+      pickWebGalleryItem(Number(revEl.dataset.wgReverse), true);
+      return;
+    }
+    const pickEl = e.target.closest('[data-wg-pick]');
+    if (pickEl) {
+      pickWebGalleryItem(Number(pickEl.dataset.wgPick), false);
+      return;
+    }
+    const prevEl = e.target.closest('[data-wg-preview]');
+    if (prevEl) {
+      const it = webGalleryState.items[Number(prevEl.dataset.wgPreview)];
+      if (it) {
+        const title = it.site + ' #' + it.id + (it.width && it.height ? (' · ' + it.width + '×' + it.height) : '');
+        const viewUrl = toWebGalleryImgUrl(it.fullUrl || it.previewUrl, Boolean(it.direct));
+        openFullscreenImageUrl(viewUrl, title);
+      }
+    }
+  });
   $('#btn-lb-ver-next')?.addEventListener('click', (e) => { e.preventDefault(); switchLightboxVersion(1); });
   $('#btn-lb-ver-del')?.addEventListener('click', deleteCurrentLightboxVersion);
   $('#lb-img-wrap')?.addEventListener('click', () => openFullscreenViewer());
@@ -1987,6 +2253,7 @@ function bindEvents() {
         clampPan();
         applyTransform(false);
       } else if (mode === 'swipe' && e.touches.length === 1) {
+        if (fs.dataset.fsMode === 'single') return;
         const dx = e.touches[0].clientX - sx;
         const dy = e.touches[0].clientY - sy;
         if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
@@ -2014,7 +2281,7 @@ function bindEvents() {
       }
       if (mode === 'swipe') {
         mode = 'none';
-        if (Math.abs(swipeDx) > 45) {
+        if (fs.dataset.fsMode !== 'single' && Math.abs(swipeDx) > 45) {
           applyTransform(true);
           switchLightboxVersion(swipeDx < 0 ? 1 : -1);
           swipeDx = 0;
@@ -2063,8 +2330,8 @@ function bindEvents() {
     window.addEventListener('keydown', (e) => {
       if (fs.classList.contains('hidden')) return;
       if (e.key === 'Escape') closeFullscreenViewer();
-      else if (e.key === 'ArrowLeft') switchLightboxVersion(-1);
-      else if (e.key === 'ArrowRight') switchLightboxVersion(1);
+      else if (fs.dataset.fsMode !== 'single' && e.key === 'ArrowLeft') switchLightboxVersion(-1);
+      else if (fs.dataset.fsMode !== 'single' && e.key === 'ArrowRight') switchLightboxVersion(1);
     });
   })();
   $('#btn-lb-jump').addEventListener('click', async () => {
