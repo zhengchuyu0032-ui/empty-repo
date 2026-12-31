@@ -48,7 +48,7 @@ function bindEvents() {
   $('#file-import-input').addEventListener('change', (e) => {
     const f = e.target.files?.[0];
     e.target.value = '';
-    importTxtFile(f);
+    importNovelFile(f);
   });
 
   $('#shelf-hero')?.addEventListener('click', () => {
@@ -1700,8 +1700,8 @@ function bindEvents() {
       const f = e.dataTransfer?.files?.[0];
       if (!f) return;
       e.preventDefault();
-      if (!/\.txt$/i.test(f.name)) { showToast('请拖入 .txt 格式小说文件', 2500); return; }
-      importTxtFile(f);
+      if (!/\.(txt|epub)$/i.test(f.name)) { showToast('请拖入 .txt 或 .epub 格式小说文件', 2500); return; }
+      importNovelFile(f);
     });
   })();
 

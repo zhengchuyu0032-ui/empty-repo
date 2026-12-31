@@ -261,26 +261,35 @@ async function patchBookMeta(bookId, mutatorFn, opts = {}) {
   });
 }
 
-async function createBook({ title, chapters }) {
+async function createBook({ title, chapters, author = '', coverImageId = '', sourceType = 'local', initialArt = null }) {
   const id = 'book_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
   const now = new Date().toISOString();
+  const artObj = (initialArt && typeof initialArt === 'object') ? initialArt : {};
+  const chMetas = chapters.map((c) => {
+    const cnt = (artObj[String(c.index)]?.illustrations || []).filter((x) => x && x.status !== 'error' && x.imageId).length;
+    return { index: c.index, title: c.title, charCount: c.charCount, illustrationCount: cnt };
+  });
   const meta = {
     id,
     title: title || '未命名小说',
+    author: author || '',
+    coverImageId: coverImageId || '',
+    sourceType: sourceType || 'local',
     chapterCount: chapters.length,
     totalChars: chapters.reduce((s, c) => s + c.charCount, 0),
+    totalIllustrations: chMetas.reduce((s, c) => s + (c.illustrationCount || 0), 0),
     currentChapter: 0,
     characters: [],
     outfits: [],
-    chapters: chapters.map((c) => ({ index: c.index, title: c.title, charCount: c.charCount, illustrationCount: 0 })),
+    chapters: chMetas,
     createdAt: now,
     updatedAt: now,
   };
   const contentList = chapters.map((c) => ({ index: c.index, title: c.title, paragraphs: c.paragraphs, charCount: c.charCount }));
   await _uploadJsonFile('nr_' + id + '_content.json', contentList);
-  await _uploadJsonFile('nr_' + id + '_art.json', {});
+  await _uploadJsonFile('nr_' + id + '_art.json', artObj);
   _contentCache.set(id, contentList);
-  _artCache.set(id, {});
+  _artCache.set(id, artObj);
   await saveBookMeta(meta);
   return meta;
 }
@@ -773,16 +782,20 @@ async function splitLongChaptersInBook(bookId, maxChars) {
   return { changed: true, splitSourceCount, splitResultCount, oldCount: oldContent.length, newCount: newContent.length, meta: updatedMeta };
 }
 
-// 图片直接上传保存到酒馆硬盘 user/images/novel_reader_<bookId>/<filename>.png
+// 图片直接上传保存到酒馆硬盘 user/images/novel_reader_<bookId>/<filename>.<ext>
 async function saveImageBlob(bookId, blob) {
   const b64 = await _blobToBase64(blob);
+  const mime = String(blob?.type || '').toLowerCase();
+  const format = mime.includes('jpeg') || mime.includes('jpg')
+    ? 'jpg'
+    : (mime.includes('webp') ? 'webp' : (mime.includes('gif') ? 'gif' : 'png'));
   const filename = 'img_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
   const res = await _stFetch('/api/images/upload', {
     method: 'POST',
     headers: _stHeaders(),
     body: JSON.stringify({
       image: b64,
-      format: 'png',
+      format,
       ch_name: 'novel_reader_' + bookId,
       filename,
     }),
@@ -820,6 +833,450 @@ function decodeTxtArrayBuffer(arrayBuffer) {
   } catch {
     return new TextDecoder('gb18030').decode(bytes);
   }
+}
+
+/* ===== 零依赖浏览器端 EPUB 2/3 解析器（保留轻小说封面与原书插画） ===== */
+function _normalizeZipPath(baseDir, relPath) {
+  let clean = String(relPath || '').split('#')[0].split('?')[0].trim();
+  try { clean = decodeURIComponent(clean); } catch {}
+  clean = clean.replace(/\\/g, '/');
+  const combined = (clean.startsWith('/') ? clean.slice(1) : (baseDir ? (baseDir.replace(/\/+$/, '') + '/' + clean) : clean));
+  const out = [];
+  for (const seg of combined.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') out.pop();
+    else out.push(seg);
+  }
+  return out.join('/');
+}
+
+function _dirOfPath(p) {
+  const idx = String(p || '').lastIndexOf('/');
+  return idx >= 0 ? p.slice(0, idx) : '';
+}
+
+function _guessImageMimeByPath(p, bytes = null) {
+  if (bytes && bytes.length >= 4) {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  }
+  const low = String(p || '').toLowerCase();
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
+}
+
+async function _inflateRawBytes(u8) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('当前浏览器不支持原生 ZIP 解压，请升级浏览器或在酒馆中启用 JSZip');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(u8);
+  writer.close();
+  const ab = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+async function unzipEpubArrayBuffer(arrayBuffer) {
+  // 优先使用酒馆已挂载的 JSZip（速度最快、兼容各类 ZIP 变体）
+  const JSZipCtor = (window.parent?.stChatu8JSZip || window.stChatu8JSZip) || (window.parent?.JSZip || window.JSZip);
+  if (JSZipCtor && typeof JSZipCtor.loadAsync === 'function') {
+    const zip = await JSZipCtor.loadAsync(arrayBuffer);
+    const map = new Map();
+    const lowMap = new Map();
+    for (const [rawName, entry] of Object.entries(zip.files || {})) {
+      if (!entry || entry.dir) continue;
+      const norm = _normalizeZipPath('', rawName);
+      const getter = () => entry.async('uint8array');
+      map.set(norm, getter);
+      lowMap.set(norm.toLowerCase(), norm);
+    }
+    return {
+      listPaths: () => [...map.keys()],
+      has: (p) => map.has(p) || lowMap.has(String(p || '').toLowerCase()),
+      readBytes: async (p) => {
+        const key = map.has(p) ? p : lowMap.get(String(p || '').toLowerCase());
+        if (!key) return null;
+        return map.get(key)();
+      },
+    };
+  }
+
+  // 零依赖纯浏览器 ZIP 解包器（支持 Store=0 & Deflate=8）
+  const bytes = new Uint8Array(arrayBuffer);
+  const dv = new DataView(arrayBuffer);
+  let eocdPos = -1;
+  const minPos = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minPos; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocdPos = i; break; }
+  }
+  if (eocdPos < 0) throw new Error('无效的 EPUB/ZIP 文件结构');
+  const cdCount = dv.getUint16(eocdPos + 10, true);
+  const cdOffset = dv.getUint32(eocdPos + 16, true);
+  const dec = new TextDecoder('utf-8');
+  const entries = new Map();
+  const lowMap = new Map();
+  let off = cdOffset;
+  for (let i = 0; i < cdCount && off + 46 <= bytes.length; i++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true);
+    const compSize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const localOff = dv.getUint32(off + 42, true);
+    const rawName = dec.decode(bytes.subarray(off + 46, off + 46 + nameLen));
+    off += 46 + nameLen + extraLen + commentLen;
+    if (rawName.endsWith('/')) continue;
+    const norm = _normalizeZipPath('', rawName);
+    entries.set(norm, { method, compSize, localOff });
+    lowMap.set(norm.toLowerCase(), norm);
+  }
+  return {
+    listPaths: () => [...entries.keys()],
+    has: (p) => entries.has(p) || lowMap.has(String(p || '').toLowerCase()),
+    readBytes: async (p) => {
+      const key = entries.has(p) ? p : lowMap.get(String(p || '').toLowerCase());
+      if (!key) return null;
+      const info = entries.get(key);
+      if (dv.getUint32(info.localOff, true) !== 0x04034b50) throw new Error('ZIP 文件头损坏: ' + key);
+      const lNameLen = dv.getUint16(info.localOff + 26, true);
+      const lExtraLen = dv.getUint16(info.localOff + 28, true);
+      const dataStart = info.localOff + 30 + lNameLen + lExtraLen;
+      const slice = bytes.subarray(dataStart, dataStart + info.compSize);
+      if (info.method === 0) return new Uint8Array(slice);
+      if (info.method === 8) return _inflateRawBytes(slice);
+      throw new Error('不支持的 ZIP 压缩方式 (' + info.method + '): ' + key);
+    },
+  };
+}
+
+function _parseXmlOrHtml(text, preferXml = true) {
+  const parser = new DOMParser();
+  if (preferXml) {
+    const xmlDoc = parser.parseFromString(text, 'application/xml');
+    if (xmlDoc && !xmlDoc.querySelector('parsererror')) return xmlDoc;
+  }
+  return parser.parseFromString(text, 'text/html');
+}
+
+function _extractEpubDocBlocks(doc, docDir, archive) {
+  const root = doc.body || doc.documentElement;
+  if (!root) return { paragraphs: [], images: [], heading: '' };
+
+  // 移除脚本、样式与日语/轻小说注音假名 <rt>/<rp>
+  root.querySelectorAll('script, style, head, noscript, rt, rp').forEach((el) => el.remove());
+
+  const paragraphs = [];
+  const images = [];
+  let heading = '';
+  const seenImgPaths = new Set();
+
+  const pushPara = (raw) => {
+    const cleaned = String(raw || '')
+      .replace(/\r/g, '')
+      .replace(/[\t\u00a0]+/g, ' ')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    if (!cleaned) return;
+    for (const line of cleaned.split('\n')) {
+      const t = line.trim();
+      if (t) paragraphs.push(t);
+    }
+  };
+
+  const pushImg = (rawSrc, altText = '') => {
+    const s = String(rawSrc || '').trim();
+    if (!s || s.startsWith('data:') || /^https?:\/\//i.test(s)) return;
+    const zipPath = _normalizeZipPath(docDir, s);
+    if (!zipPath || !archive.has(zipPath)) return;
+    const low = zipPath.toLowerCase();
+    if (low.endsWith('.svg')) return;
+    const key = zipPath + '@' + paragraphs.length;
+    if (seenImgPaths.has(key)) return;
+    seenImgPaths.add(key);
+    images.push({
+      zipPath,
+      paragraphIndex: paragraphs.length === 0 ? -1 : (paragraphs.length - 1),
+      alt: String(altText || '').trim(),
+    });
+  };
+
+  const BLOCK_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'li', 'pre', 'figcaption', 'dt', 'dd']);
+  const CONTAINER_TAGS = new Set(['div', 'section', 'article', 'main', 'body', 'figure', 'aside', 'header', 'footer', 'table', 'tbody', 'tr', 'td', 'th', 'ul', 'ol', 'dl', 'nav']);
+
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const t = String(node.nodeValue || '').trim();
+      if (t) pushPara(t);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.localName || node.tagName || '').toLowerCase();
+    if (tag === 'img') {
+      pushImg(node.getAttribute('src') || node.getAttribute('data-src'), node.getAttribute('alt') || node.getAttribute('title') || '');
+      return;
+    }
+    if (tag === 'image') {
+      const href = node.getAttribute('xlink:href') || node.getAttribute('href') || node.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href') || '';
+      pushImg(href, node.getAttribute('alt') || '');
+      return;
+    }
+    if (tag === 'svg') {
+      node.querySelectorAll('image').forEach((im) => {
+        const href = im.getAttribute('xlink:href') || im.getAttribute('href') || im.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href') || '';
+        pushImg(href, '');
+      });
+      return;
+    }
+    if (BLOCK_TAGS.has(tag)) {
+      // 块级元素内可能混排 <img> 与文字，按子节点顺序拆分
+      let buf = '';
+      const flushBuf = () => {
+        if (buf.trim()) {
+          if (!heading && /^h[1-6]$/.test(tag)) heading = buf.trim().slice(0, 60);
+          pushPara(buf);
+        }
+        buf = '';
+      };
+      const collectInline = (n) => {
+        if (!n) return;
+        if (n.nodeType === 3) { buf += n.nodeValue || ''; return; }
+        if (n.nodeType !== 1) return;
+        const ct = String(n.localName || n.tagName || '').toLowerCase();
+        if (ct === 'br') { buf += '\n'; return; }
+        if (ct === 'img') {
+          flushBuf();
+          pushImg(n.getAttribute('src') || n.getAttribute('data-src'), n.getAttribute('alt') || n.getAttribute('title') || '');
+          return;
+        }
+        if (ct === 'image' || ct === 'svg') {
+          flushBuf();
+          walk(n);
+          return;
+        }
+        for (const ch of n.childNodes) collectInline(ch);
+      };
+      for (const ch of node.childNodes) collectInline(ch);
+      flushBuf();
+      return;
+    }
+    if (CONTAINER_TAGS.has(tag)) {
+      // 若容器内没有块级子元素且包含纯文本，把连续内联文本合并为一段
+      let inlineBuf = '';
+      const flushInline = () => {
+        if (inlineBuf.trim()) pushPara(inlineBuf);
+        inlineBuf = '';
+      };
+      for (const ch of node.childNodes) {
+        if (ch.nodeType === 3) {
+          inlineBuf += ch.nodeValue || '';
+        } else if (ch.nodeType === 1) {
+          const ct = String(ch.localName || ch.tagName || '').toLowerCase();
+          if (ct === 'br') {
+            inlineBuf += '\n';
+          } else if (BLOCK_TAGS.has(ct) || CONTAINER_TAGS.has(ct) || ct === 'img' || ct === 'svg' || ct === 'image') {
+            flushInline();
+            walk(ch);
+          } else {
+            // 内联标签可能嵌套 img
+            if (ch.querySelector && ch.querySelector('img, svg, image')) {
+              flushInline();
+              walk(ch);
+            } else {
+              inlineBuf += ch.textContent || '';
+            }
+          }
+        }
+      }
+      flushInline();
+      return;
+    }
+    for (const ch of node.childNodes) walk(ch);
+  };
+
+  walk(root);
+  return { paragraphs, images, heading };
+}
+
+async function parseEpubArrayBuffer(arrayBuffer, fallbackTitle = '未命名轻小说') {
+  const archive = await unzipEpubArrayBuffer(arrayBuffer);
+  const readText = async (p) => {
+    const b = await archive.readBytes(p);
+    return b ? decodeTxtArrayBuffer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) : '';
+  };
+
+  // 1. 定位 OPF 文件
+  let opfPath = '';
+  const containerXml = await readText('META-INF/container.xml');
+  if (containerXml) {
+    const cDoc = _parseXmlOrHtml(containerXml, true);
+    const rf = cDoc.querySelector('rootfile[full-path]') || cDoc.getElementsByTagName('rootfile')[0];
+    if (rf) opfPath = _normalizeZipPath('', rf.getAttribute('full-path') || '');
+  }
+  if (!opfPath || !archive.has(opfPath)) {
+    opfPath = archive.listPaths().find((p) => /\.opf$/i.test(p)) || '';
+  }
+  if (!opfPath) throw new Error('未在 EPUB 中找到 OPF 元数据文件');
+
+  const opfDir = _dirOfPath(opfPath);
+  const opfDoc = _parseXmlOrHtml(await readText(opfPath), true);
+
+  const pickMetaText = (localNames) => {
+    for (const ln of localNames) {
+      const el = opfDoc.getElementsByTagName('dc:' + ln)[0] || opfDoc.getElementsByTagName(ln)[0];
+      const v = String(el?.textContent || '').trim();
+      if (v) return v;
+    }
+    return '';
+  };
+  const title = pickMetaText(['title']) || fallbackTitle;
+  const author = pickMetaText(['creator']);
+
+  // 2. 构建 manifest 映射
+  const manifestById = new Map();
+  let coverZipPath = '';
+  let navZipPath = '';
+  let ncxZipPath = '';
+  let metaCoverId = '';
+  for (const m of Array.from(opfDoc.getElementsByTagName('meta'))) {
+    if (String(m.getAttribute('name') || '').toLowerCase() === 'cover') {
+      metaCoverId = String(m.getAttribute('content') || '').trim();
+    }
+  }
+  for (const item of Array.from(opfDoc.getElementsByTagName('item'))) {
+    const id = String(item.getAttribute('id') || '').trim();
+    const href = String(item.getAttribute('href') || '').trim();
+    const mediaType = String(item.getAttribute('media-type') || '').toLowerCase();
+    const props = String(item.getAttribute('properties') || '').toLowerCase();
+    if (!id || !href) continue;
+    const fullPath = _normalizeZipPath(opfDir, href);
+    const rec = { id, href, fullPath, mediaType, props };
+    manifestById.set(id, rec);
+    if (props.split(/\s+/).includes('cover-image') && !coverZipPath) coverZipPath = fullPath;
+    if (props.split(/\s+/).includes('nav') && !navZipPath) navZipPath = fullPath;
+    if (mediaType === 'application/x-dtbncx+xml' && !ncxZipPath) ncxZipPath = fullPath;
+  }
+  if (!coverZipPath && metaCoverId && manifestById.has(metaCoverId)) {
+    const cRec = manifestById.get(metaCoverId);
+    if (cRec.mediaType.startsWith('image/')) coverZipPath = cRec.fullPath;
+  }
+
+  // 3. 解析目录标题（优先 EPUB 3 nav，回退 EPUB 2 NCX）
+  const tocTitleByPath = new Map();
+  if (navZipPath && archive.has(navZipPath)) {
+    try {
+      const navDoc = _parseXmlOrHtml(await readText(navZipPath), false);
+      const navDir = _dirOfPath(navZipPath);
+      const navEl = navDoc.querySelector('nav[epub\\:type*="toc"], nav[role="doc-toc"], nav') || navDoc;
+      for (const a of Array.from(navEl.querySelectorAll('a[href]'))) {
+        const p = _normalizeZipPath(navDir, a.getAttribute('href') || '');
+        const t = String(a.textContent || '').replace(/\s+/g, ' ').trim();
+        if (p && t && !tocTitleByPath.has(p)) tocTitleByPath.set(p, t);
+      }
+    } catch {}
+  }
+  if (ncxZipPath && archive.has(ncxZipPath)) {
+    try {
+      const ncxDoc = _parseXmlOrHtml(await readText(ncxZipPath), true);
+      const ncxDir = _dirOfPath(ncxZipPath);
+      for (const np of Array.from(ncxDoc.getElementsByTagName('navPoint'))) {
+        const lbl = np.getElementsByTagName('text')[0];
+        const cnt = np.getElementsByTagName('content')[0];
+        const t = String(lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+        const p = _normalizeZipPath(ncxDir, cnt?.getAttribute('src') || '');
+        if (p && t && !tocTitleByPath.has(p)) tocTitleByPath.set(p, t);
+      }
+    } catch {}
+  }
+
+  // 4. 遍历 spine 按阅读顺序解析正文与插画
+  const spineEl = opfDoc.getElementsByTagName('spine')[0];
+  const itemrefs = spineEl ? Array.from(spineEl.getElementsByTagName('itemref')) : [];
+  const rawChapters = [];
+
+  for (const ref of itemrefs) {
+    const idref = String(ref.getAttribute('idref') || '').trim();
+    const item = manifestById.get(idref);
+    if (!item || !archive.has(item.fullPath)) continue;
+    // 跳过纯导航页（但若里面带插图则保留）
+    const isNavDoc = item.fullPath === navZipPath;
+    const rawHtml = await readText(item.fullPath);
+    if (!rawHtml.trim()) continue;
+    const doc = _parseXmlOrHtml(rawHtml, false);
+    const { paragraphs, images, heading } = _extractEpubDocBlocks(doc, _dirOfPath(item.fullPath), archive);
+    if (isNavDoc && !images.length) continue;
+    if (!paragraphs.length && !images.length) continue;
+
+    // 若尚未找到封面，从疑似封面页中兜底提取
+    const lowPath = item.fullPath.toLowerCase();
+    const tocTitle = tocTitleByPath.get(item.fullPath) || '';
+    const isCoverPage = /cover|封面/.test(lowPath) || /封面|cover/i.test(tocTitle);
+    if (!coverZipPath && isCoverPage && images.length) {
+      coverZipPath = images[0].zipPath;
+    }
+
+    // 合并连续的纯插画页（常见于轻小说卷首彩页）
+    if (!paragraphs.length && images.length) {
+      // 如果纯封面页且封面已单独提取，跳过冗余单图封面页（或归入卷首彩页）
+      if (isCoverPage && images.length === 1 && images[0].zipPath === coverZipPath && rawChapters.length === 0) {
+        continue;
+      }
+      const prev = rawChapters[rawChapters.length - 1];
+      if (prev && prev._isFrontIllustGroup && !tocTitle) {
+        for (const im of images) prev.images.push({ ...im, paragraphIndex: -1 });
+        continue;
+      }
+      if (prev && !prev._isFrontIllustGroup && !tocTitle && prev.paragraphs.length > 0) {
+        // 正文中间的独立整页插画文件：无缝挂在上一章末尾
+        const endIdx = prev.paragraphs.length - 1;
+        for (const im of images) prev.images.push({ ...im, paragraphIndex: endIdx });
+        continue;
+      }
+      rawChapters.push({
+        title: tocTitle || (rawChapters.length === 0 ? '🎨 卷首彩页与插画' : ('🖼️ 插画页 ' + (rawChapters.length + 1))),
+        paragraphs: [],
+        images: images.map((im) => ({ ...im, paragraphIndex: -1 })),
+        _isFrontIllustGroup: rawChapters.length === 0 && !tocTitle,
+      });
+      continue;
+    }
+
+    const chTitle = tocTitle || heading || ('第 ' + (rawChapters.length + 1) + ' 章');
+    rawChapters.push({
+      title: chTitle,
+      paragraphs,
+      images,
+      _isFrontIllustGroup: false,
+    });
+  }
+
+  if (!rawChapters.length) {
+    throw new Error('未能从 EPUB 中解析出有效正文或插画');
+  }
+
+  // 若全书无封面但有原书插画，默认取第一张原书插画作为封面
+  if (!coverZipPath) {
+    for (const c of rawChapters) {
+      if (c.images.length) { coverZipPath = c.images[0].zipPath; break; }
+    }
+  }
+
+  const chapters = rawChapters.map((c, idx) => ({
+    index: idx,
+    title: c.title,
+    paragraphs: c.paragraphs,
+    charCount: c.paragraphs.reduce((s, p) => s + p.length, 0),
+    epubImages: c.images,
+  }));
+
+  return { title, author, coverZipPath, chapters, archive };
 }
 
 const CHAPTER_PATTERNS = [

@@ -1,8 +1,8 @@
 {
-  "version": "2.10.48",
-  "file": "app-v2.10.48.html",
-  "sha256": "8444490264039c1decb96bf4f9fde4b3a5c85ab93040fa651e51612104cf016f",
-  "size": 774147,
-  "updatedAt": "2026-12-30T13:11:35Z",
-  "changelog": "替换当前 TLS 握手中断的 Yande.re 为 Wallhaven 高清二次元壁纸/插画图库（支持热榜/收藏/热图/最新/随机与英文搜索）"
+  "version": "2.10.49",
+  "file": "app-v2.10.49.html",
+  "sha256": "531ce9478f1c3765c1649b43c8076a3065acc8d42916c0ff9b02288235d7d9c8",
+  "size": 798238,
+  "updatedAt": "2026-12-31T07:11:17Z",
+  "changelog": "新增本地 EPUB 电子书导入：零依赖解析 EPUB 2/3 目录与正文，完整保留轻小说封面、卷首彩页与正文原书插画位置，且 AI 配图不会误删原书插画"
 }

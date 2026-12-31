@@ -405,6 +405,129 @@ async function loadBooks() {
   await renderShelfBooks();
 }
 
+async function importNovelFile(file) {
+  if (!file) return;
+  if (/\.epub$/i.test(file.name) || String(file.type || '').toLowerCase() === 'application/epub+zip') {
+    return importEpubFile(file);
+  }
+  return importTxtFile(file);
+}
+
+async function importEpubFile(file) {
+  if (!file) return;
+  showToast('正在解包 EPUB「' + file.name + '」...', 8000);
+  try {
+    const ab = await file.arrayBuffer();
+    const fallbackTitle = file.name.replace(/\.epub$/i, '').trim() || '未命名轻小说';
+    const parsed = await parseEpubArrayBuffer(ab, fallbackTitle);
+
+    // 收集去重后的全部图片路径（封面 + 各章原书插画）
+    const uniqueZipPaths = [];
+    const seenPath = new Set();
+    const addPath = (p) => {
+      if (p && !seenPath.has(p)) { seenPath.add(p); uniqueZipPaths.push(p); }
+    };
+    addPath(parsed.coverZipPath);
+    for (const ch of parsed.chapters) {
+      for (const im of ch.epubImages || []) addPath(im.zipPath);
+    }
+
+    // 先创建空艺术映射的书籍拿到稳定 bookId，用于落盘保存原书插画到酒馆硬盘
+    const meta = await createBook({
+      title: parsed.title,
+      author: parsed.author,
+      sourceType: 'epub',
+      chapters: parsed.chapters,
+    });
+
+    const uploadedByZipPath = new Map();
+    const now = new Date().toISOString();
+    const totalImgs = uniqueZipPaths.length;
+
+    if (totalImgs > 0) {
+      let doneImgs = 0;
+      const CONC = 3;
+      const worker = async (zipPath) => {
+        try {
+          const bytes = await parsed.archive.readBytes(zipPath);
+          if (!bytes || bytes.length < 128) return;
+          const mime = _guessImageMimeByPath(zipPath, bytes);
+          const blob = new Blob([bytes], { type: mime });
+          const imageId = await saveImageBlob(meta.id, blob);
+          uploadedByZipPath.set(zipPath, imageId);
+        } catch (e) {
+          console.warn('[EPUB导入] 插画保存跳过:', zipPath, e);
+        } finally {
+          doneImgs++;
+          if (doneImgs === totalImgs || doneImgs % 3 === 0) {
+            showToast('正在保存原书插画 (' + doneImgs + '/' + totalImgs + ')...', 6000);
+          }
+        }
+      };
+      for (let i = 0; i < uniqueZipPaths.length; i += CONC) {
+        await Promise.all(uniqueZipPaths.slice(i, i + CONC).map(worker));
+      }
+    }
+
+    // 组装各章原书插画记录并持久化
+    const artObj = {};
+    let savedIllCount = 0;
+    for (const ch of parsed.chapters) {
+      const ills = [];
+      let chSeq = 0;
+      for (const im of ch.epubImages || []) {
+        const imageId = uploadedByZipPath.get(im.zipPath);
+        if (!imageId) continue;
+        chSeq++;
+        savedIllCount++;
+        ills.push({
+          id: 'epub_ill_' + ch.index + '_' + chSeq + '_' + Math.random().toString(36).slice(2, 6),
+          paragraphIndex: Number.isInteger(im.paragraphIndex) ? im.paragraphIndex : -1,
+          title: im.alt || ('原书插画 ' + chSeq),
+          status: 'done',
+          source: 'epub',
+          imageId,
+          genMeta: { backend: 'epub' },
+          versions: [{
+            imageId,
+            genMeta: { backend: 'epub' },
+            prompt: '',
+            createdAt: now,
+          }],
+          activeVersion: 0,
+          createdAt: now,
+        });
+      }
+      if (ills.length) {
+        artObj[String(ch.index)] = {
+          illustrations: ills,
+          ledger: '',
+          lastLlmRaw: '',
+          updatedAt: now,
+        };
+      }
+    }
+
+    if (savedIllCount > 0 || (parsed.coverZipPath && uploadedByZipPath.has(parsed.coverZipPath))) {
+      await _uploadJsonFile('nr_' + meta.id + '_art.json', artObj);
+      _artCache.set(meta.id, artObj);
+      meta.coverImageId = (parsed.coverZipPath && uploadedByZipPath.get(parsed.coverZipPath)) || '';
+      meta.chapters = (meta.chapters || []).map((c) => {
+        const cnt = (artObj[String(c.index)]?.illustrations || []).length;
+        return { ...c, illustrationCount: cnt };
+      });
+      meta.totalIllustrations = savedIllCount;
+      await saveBookMeta(meta);
+    }
+
+    showToast('EPUB 导入成功：共 ' + meta.chapterCount + ' 章，保留原书插画 ' + savedIllCount + ' 张', 3600);
+    await loadBooks();
+    await openBook(meta.id);
+  } catch (err) {
+    showToast('EPUB 导入失败: ' + (err?.message || err), 4500);
+  }
+}
+
 async function importTxtFile(file) {
   if (!file) return;
   showToast('正在解析「' + file.name + '」...', 6000);
@@ -658,12 +781,15 @@ function renderSingleIllCardHtml(ill) {
 
   const hasImg = Boolean(url) && effStatus !== 'error';
   const isRedrawing = Boolean(url) && (effStatus === 'generating' || effStatus === 'queued');
+  const isEpubOrig = ill.source === 'epub' || ill.genMeta?.backend === 'epub';
   const w = ill.genMeta?.width || ill.size?.width || 0;
   const h = ill.genMeta?.height || ill.size?.height || 0;
   const ratioStyle = (w > 0 && h > 0) ? (' style="aspect-ratio:' + w + '/' + h + ';"') : '';
-  const tag = ill.genMeta?.backend === 'comfyui'
-    ? ('ComfyUI · ' + ill.genMeta.width + '×' + ill.genMeta.height)
-    : (ill.genMeta?.width ? ('NovelAI · ' + ill.genMeta.width + '×' + ill.genMeta.height) : '');
+  const tag = isEpubOrig
+    ? (w && h ? ('原书插画 · ' + w + '×' + h) : '原书插画')
+    : (ill.genMeta?.backend === 'comfyui'
+      ? ('ComfyUI · ' + ill.genMeta.width + '×' + ill.genMeta.height)
+      : (ill.genMeta?.width ? ('NovelAI · ' + ill.genMeta.width + '×' + ill.genMeta.height) : ''));
   let mediaHtml = '';
   if (isRedrawing) {
     const ovTxt = effStatus === 'queued' ? '排队等待重画...' : '正在重画新版本...';
@@ -688,7 +814,7 @@ function renderSingleIllCardHtml(ill) {
     '<span class="ill-cap-actions">' +
     verNavHtml +
     (tag ? '<span class="ill-caption-tag">' + escapeHtml(tag) + '</span>' : '') +
-    '<button class="ill-retry-btn" data-retry-ill="' + escapeHtml(ill.id) + '" ' + ((effStatus === 'generating' || effStatus === 'queued') ? 'disabled' : '') + '>' + (isRedrawing ? (effStatus === 'queued' ? '排队中...' : '重画中...') : (hasImg ? '重画' : (effStatus === 'queued' ? '排队中...' : (effStatus === 'generating' ? '绘图中...' : '重试')))) + '</button>' +
+    (isEpubOrig ? '' : ('<button class="ill-retry-btn" data-retry-ill="' + escapeHtml(ill.id) + '" ' + ((effStatus === 'generating' || effStatus === 'queued') ? 'disabled' : '') + '>' + (isRedrawing ? (effStatus === 'queued' ? '排队中...' : '重画中...') : (hasImg ? '重画' : (effStatus === 'queued' ? '排队中...' : (effStatus === 'generating' ? '绘图中...' : '重试')))) + '</button>')) +
     '</span></figcaption></figure>';
 }
 
@@ -719,19 +845,28 @@ async function renderChapterBody() {
   const isSameChapter = body.dataset.renderedChKey === curChKey;
   const anchor = isSameChapter ? captureReaderScrollAnchor() : null;
 
+  const topIlls = [];
   const illsByPara = new Map();
+  const paras = ch.paragraphs || [];
   for (const ill of ch.illustrations || []) {
-    const pIdx = Math.max(0, Math.min((ch.paragraphs?.length || 1) - 1, Number(ill.paragraphIndex ?? 0)));
-    if (!illsByPara.has(pIdx)) illsByPara.set(pIdx, []);
-    illsByPara.get(pIdx).push(ill);
+    const rawIdx = Number(ill.paragraphIndex ?? 0);
+    if (rawIdx < 0 || paras.length === 0) {
+      topIlls.push(ill);
+    } else {
+      const pIdx = Math.max(0, Math.min(paras.length - 1, rawIdx));
+      if (!illsByPara.has(pIdx)) illsByPara.set(pIdx, []);
+      illsByPara.get(pIdx).push(ill);
+    }
     if (ill.imageId) await getBlobUrl(ill.imageId);
   }
 
-  body.innerHTML = (ch.paragraphs || []).map((p, idx) => {
+  const topHtml = topIlls.map((ill) => renderSingleIllCardHtml(ill)).join('');
+  const paraHtml = paras.map((p, idx) => {
     const attached = illsByPara.get(idx) || [];
     const illHtml = attached.map((ill) => renderSingleIllCardHtml(ill)).join('');
     return '<div class="para-wrap" data-para-idx="' + idx + '"><p class="para-text">' + escapeHtml(p) + '</p></div>' + illHtml;
   }).join('');
+  body.innerHTML = topHtml + paraHtml;
   body.dataset.renderedChKey = curChKey;
 
   if (anchor) restoreReaderScrollAnchor(anchor);
@@ -845,11 +980,13 @@ async function startChapterIllustration() {
       }
     }
 
-    let currentIlls = clearExisting ? [] : [...(ch.illustrations || [])];
+    const preservedEpubIlls = (ch.illustrations || []).filter((x) => x && (x.source === 'epub' || x.genMeta?.backend === 'epub'));
+    let currentIlls = clearExisting ? [...preservedEpubIlls] : [...(ch.illustrations || [])];
     if (clearExisting) {
       const diskCh = await getChapter(book.id, chIdx);
       const oldImgIdSet = new Set();
       for (const old of [...(ch.illustrations || []), ...(diskCh?.illustrations || [])]) {
+        if (old && (old.source === 'epub' || old.genMeta?.backend === 'epub')) continue;
         for (const imgId of collectIllImageIds(old)) oldImgIdSet.add(imgId);
       }
       const oldImgIds = Array.from(oldImgIdSet);
@@ -859,7 +996,7 @@ async function startChapterIllustration() {
           try { await deleteImageBlob(imgId); } catch {}
         }));
       }
-      ch.illustrations = [];
+      ch.illustrations = [...preservedEpubIlls];
       ch.plannedFloors = [];
       ch.ledger = '';
       ch.lastLlmRaw = '';
@@ -1058,6 +1195,7 @@ async function startChapterIllustration() {
       // 断点续跑：未勾选「清空已有插图」时，仅当该段实际存在插图卡片时才跳过（避免失败/0图残留 plannedFloors 导致无法重跑）
       if (!clearExisting) {
         const floorIlls = (currentIlls || []).filter((x) => {
+          if (!x || x.source === 'epub' || x.genMeta?.backend === 'epub') return false;
           const p = Number(x?.paragraphIndex);
           return Number.isFinite(p) && p >= floor.startPara && p <= floorEndPara;
         });

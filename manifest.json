@@ -1,5 +1,5 @@
 {
-  "version": "2.10.48",
+  "version": "2.10.49",
   "hostScriptVersion": "1.8",
   "scriptMeta": {
     "type": "script",
@@ -21,7 +21,7 @@
   "ota": {
     "repo": "zhengchuyu0032-ui/empty-repo",
     "branch": "main",
-    "changelog": "替换当前 TLS 握手中断的 Yande.re 为 Wallhaven 高清二次元壁纸/插画图库（支持热榜/收藏/热图/最新/随机与英文搜索）"
+    "changelog": "新增本地 EPUB 电子书导入：零依赖解析 EPUB 2/3 目录与正文，完整保留轻小说封面、卷首彩页与正文原书插画位置，且 AI 配图不会误删原书插画"
   },
   "shellOutputJson": "../智绘小说阅读器_衣柜分支_云端自动更新壳.json"
 }
