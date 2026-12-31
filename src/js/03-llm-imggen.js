@@ -2333,7 +2333,7 @@ function attachImagesToLastUserMsg(messages, imageDataUrls = []) {
   messages.push({ role: 'user', content: [{ type: 'text', text: '请根据附带的参考图片反推最终生图提示词。' }, ...imgParts] });
 }
 
-async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDna = true, chapterText = '', lang = '', existingPrompt = '', refImageDataUrl = '', customSystemPrompt = '', signal = null } = {}) {
+async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDna = true, chapterText = '', lang = '', existingPrompt = '', refImageDataUrl = '', refImageDataUrls = [], customSystemPrompt = '', signal = null } = {}) {
   const effective = resolveEffectiveConfig(state.readerConfig);
   if (!effective.llmProfile) {
     throw new Error('未找到可用的 LLM 配置，请先在设置中同步酒馆或配置 API');
@@ -2341,13 +2341,26 @@ async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDn
   const cleanIdea = String(idea || '').trim();
   const cleanExisting = String(existingPrompt || '').trim();
   const cleanChapterText = String(chapterText || '').trim();
-  const hasRefImg = Boolean(String(refImageDataUrl || '').startsWith('data:image/'));
+  const refList = (Array.isArray(refImageDataUrls) ? refImageDataUrls : [])
+    .concat(refImageDataUrl ? [refImageDataUrl] : [])
+    .map((u) => String(u || ''))
+    .filter((u, idx, arr) => u.startsWith('data:image/') && arr.indexOf(u) === idx);
+  const hasRefImg = refList.length > 0;
   if (!cleanIdea && !cleanExisting && !hasRefImg && !cleanChapterText) {
     throw new Error('请先上传参考图、勾选带入本章正文，或输入画面想法 / 已有提示词');
   }
 
   const userParts = [];
-  if (hasRefImg) {
+  if (refList.length > 1) {
+    userParts.push(
+      '【多图融合反推任务】\n' +
+      '已按顺序附带 ' + refList.length + ' 张参考图片（依次对应 图1 ~ 图' + refList.length + '）。请综合观察全部参考图的视觉细节，融合反推出 1 条完整、自然、可直接用于生图的最终提示词。\n' +
+      (cleanIdea
+        ? '- 严格遵循下方【画面想法】中指定的多图融合分工（如指定某张图取角色/服装、某张图取构图/姿势、某张图取背景/光影/画风）。\n'
+        : '- 用户未指定明确分工时，请自然整合各图最核心的视觉亮点（主角色外貌与特征、服饰细节、构图视角与姿势动作、环境背景、光影配色与画风媒介），融合成一幅协调统一的单格画面。\n') +
+      '- 若识别出具体的动漫/游戏/同人角色或作品，请显式写出角色名与作品名；若下方存在与当前参考图无关的旧提示词，必须彻底忽略旧提示词。'
+    );
+  } else if (hasRefImg) {
     userParts.push(
       (cleanIdea || cleanExisting || cleanChapterText)
         ? '【参考图片反推与改写指令】\n已附带 1 张参考图片，请严格以当前附带的参考图片为第一视觉基准（主体、外貌、衣着、姿势、景别视角、构图、光线材质、背景与画风必须忠实于当前图片），再结合下方用户的画面想法/小说正文进行反推与改写润色。若下方「当前已有提示词」描述的是另一张不同的旧图或无关角色，必须彻底忽略旧提示词，完全按当前参考图片重新反推。'
@@ -2444,7 +2457,7 @@ async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDn
       stRaw
     );
     if (hasRefImg) {
-      attachImagesToLastUserMsg(finalBody.messages, [refImageDataUrl]);
+      attachImagesToLastUserMsg(finalBody.messages, refList);
     }
     const rawOut = await enqueueLlmPlanSlot(
       () => callLlmOpenAI(effective.llmProfile, finalBody, toolFields, signal),
@@ -2478,7 +2491,7 @@ async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDn
     temperature: 0.7,
   };
   if (hasRefImg) {
-    attachImagesToLastUserMsg(requestBody.messages, [refImageDataUrl]);
+    attachImagesToLastUserMsg(requestBody.messages, refList);
   }
 
   const out = await enqueueLlmPlanSlot(() => callLlmOpenAI(effective.llmProfile, requestBody, [], signal), signal);

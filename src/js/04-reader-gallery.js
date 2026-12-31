@@ -1494,6 +1494,9 @@ function getCustomDrawDraft() {
       refImageDataUrl: '',
       refImageName: '',
       refImageMeta: '',
+      refImages: [],
+      refMultiMode: 'batch',
+      batchAutoDraw: true,
       promptRefSig: '',
       backend: 'follow',
       sizePreset: '832x1216',
@@ -1503,7 +1506,41 @@ function getCustomDrawDraft() {
       seed: '',
     };
   }
+  ensureDraftRefImages(state.customGenDraft);
   return state.customGenDraft;
+}
+
+function syncDraftLegacyRefFields(d) {
+  if (!d) return;
+  const first = Array.isArray(d.refImages) && d.refImages.length ? d.refImages[0] : null;
+  d.refImageDataUrl = first ? first.dataUrl : '';
+  d.refImageName = first ? first.name : '';
+  d.refImageMeta = first ? first.meta : '';
+}
+
+function ensureDraftRefImages(d) {
+  if (!d) return [];
+  if (!Array.isArray(d.refImages)) d.refImages = [];
+  if (!d.refImages.length && d.refImageDataUrl) {
+    d.refImages.push({
+      id: 'ref_' + Date.now().toString(36),
+      dataUrl: d.refImageDataUrl,
+      name: d.refImageName || '已上传参考图',
+      meta: d.refImageMeta || '',
+      prompt: '',
+      title: '',
+      status: 'idle',
+      error: '',
+    });
+  }
+  if (d.refMultiMode !== 'batch' && d.refMultiMode !== 'fusion') {
+    d.refMultiMode = 'batch';
+  }
+  if (typeof d.batchAutoDraw !== 'boolean') {
+    d.batchAutoDraw = true;
+  }
+  syncDraftLegacyRefFields(d);
+  return d.refImages;
 }
 
 function saveCustomDrawDraftFromDom() {
@@ -1514,6 +1551,7 @@ function saveCustomDrawDraftFromDom() {
   d.prompt = $('#cg-prompt')?.value || '';
   d.useDna = Boolean($('#cg-use-dna')?.checked);
   if ($('#cg-use-chapter')) d.useChapterText = Boolean($('#cg-use-chapter').checked);
+  if ($('#cg-batch-auto-draw')) d.batchAutoDraw = Boolean($('#cg-batch-auto-draw').checked);
   d.lang = $('#cg-lang')?.value || resolveDefaultCustomPolishKey();
   if ($('#cg-preset-text')) d.presetDraftText = $('#cg-preset-text').value;
   d.backend = $('#cg-backend')?.value || 'follow';
@@ -1584,6 +1622,75 @@ function renderCustomDrawPanelHtml() {
         '</div>';
     }
   }
+  const refList = ensureDraftRefImages(d);
+  const refCount = refList.length;
+  const isMultiRef = refCount >= 2;
+  const isBatchMode = isMultiRef && d.refMultiMode === 'batch';
+  const batchDoneCount = refList.filter((x) => x.status === 'done' && String(x.prompt || '').trim()).length;
+  const batchRunning = Boolean(state._cgBatchRunning);
+
+  let refPreviewHtml = '';
+  if (refCount === 1) {
+    const r0 = refList[0];
+    refPreviewHtml = '<div id="cg-ref-preview-box" class="cg-ref-preview" title="点击查看大图对比">' +
+      '<img src="' + escapeHtml(r0.dataUrl) + '" alt="参考图" class="cg-ref-thumb" />' +
+      '<div class="cg-ref-info">' +
+      '<div class="cg-ref-name">' + escapeHtml(r0.name || '已上传参考图') + (r0.meta ? (' · ' + escapeHtml(r0.meta)) : '') + '</div>' +
+      '<div class="hint" style="margin:0;font-size:11.5px;">点击缩略图可全屏放大对比；继续添加第 2 张可开启批量反推 / 多图融合</div>' +
+      '</div>' +
+      '<button type="button" id="btn-cg-remove-ref" class="outline-btn" style="padding:4px 9px;font-size:12px;flex:0 0 auto;">✕ 移除</button>' +
+      '</div>';
+  } else if (isMultiRef) {
+    const tilesHtml = refList.map((it, idx) => {
+      let statusLabel = it.name || ('图' + (idx + 1));
+      let tileCls = '';
+      if (isBatchMode) {
+        if (it.status === 'running') { statusLabel = '⏳ 反推中'; tileCls = ' is-running'; }
+        else if (it.status === 'done') { statusLabel = '✅ 点看词'; tileCls = ' is-done'; }
+        else if (it.status === 'error') { statusLabel = '❌ 失败'; tileCls = ' is-error'; }
+        else { statusLabel = it.meta || ('待反推'); }
+      }
+      return '<div class="cg-ref-tile' + tileCls + '" data-cg-ref-tile="' + idx + '" title="' + escapeHtml((it.name || ('图' + (idx + 1))) + (it.error ? (' · ' + it.error) : '')) + '">' +
+        '<img src="' + escapeHtml(it.dataUrl) + '" alt="图' + (idx + 1) + '" class="cg-ref-tile-img" />' +
+        '<span class="cg-ref-tile-idx">图' + (idx + 1) + '</span>' +
+        '<button type="button" class="cg-ref-tile-del" data-cg-ref-del="' + idx + '" title="移除此图">×</button>' +
+        '<div class="cg-ref-tile-meta">' + escapeHtml(statusLabel) + '</div>' +
+        '</div>';
+    }).join('');
+    refPreviewHtml = '<div class="cg-ref-multi-box">' +
+      '<div class="cg-ref-multi-head">' +
+      '<span class="cg-label" style="font-size:12.5px;">🖼️ 已选 ' + refCount + ' 张参考图（最多 8 张）</span>' +
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+      '<div class="cg-ref-mode-switch">' +
+      '<button type="button" class="cg-ref-mode-btn' + (isBatchMode ? ' active' : '') + '" data-cg-ref-mode="batch"' + (busyAi ? ' disabled' : '') + '>⚡ 逐张批量反推</button>' +
+      '<button type="button" class="cg-ref-mode-btn' + (!isBatchMode ? ' active' : '') + '" data-cg-ref-mode="fusion"' + (busyAi ? ' disabled' : '') + '>🧩 多图融合合一词</button>' +
+      '</div>' +
+      '<button type="button" id="btn-cg-remove-ref" class="outline-btn" style="padding:3px 8px;font-size:11.5px;"' + (busyAi ? ' disabled' : '') + '>✕ 清空</button>' +
+      '</div></div>' +
+      '<div class="cg-ref-strip">' + tilesHtml + '</div>' +
+      (isBatchMode
+        ? ('<div class="cg-ref-batch-bar">' +
+          '<label class="cg-check"><input type="checkbox" id="cg-batch-auto-draw" ' + (d.batchAutoDraw ? 'checked' : '') + ' /> 每张反推完成自动加入生图队列（按下方尺寸/张数）</label>' +
+          (batchDoneCount > 0 && !busyAi
+            ? ('<button type="button" id="btn-cg-batch-draw-all" class="outline-btn" style="padding:4px 9px;font-size:11.5px;">🎨 全部反推结果开画 (' + batchDoneCount + ')</button>')
+            : '') +
+          '</div>' +
+          '<div class="hint" style="margin:0;font-size:11.5px;">每张图独立反推；反推完成后点击缩略图可把该图提示词填到下方查看/微调，未反推前点击可放大原图</div>')
+        : ('<div class="hint" style="margin:0;font-size:11.5px;">将全部 ' + refCount + ' 张图一起发给 AI 融合为 1 条提示词（推荐 2～4 张；可在想法框写分工，如「图1角色 + 图2姿势 + 图3背景」）</div>')) +
+      '</div>';
+  }
+
+  let aiBtnLabel = '✨ AI 生成 / 润色提示词';
+  if (busyAi) {
+    aiBtnLabel = state._cgAiBusyText || (isBatchMode ? '⏳ 批量反推中...' : '⏳ AI 反推中...');
+  } else if (isBatchMode) {
+    aiBtnLabel = d.batchAutoDraw ? ('⚡ 批量反推并开画 (' + refCount + '张)') : ('⚡ 批量逐张反推 (' + refCount + '张)');
+  } else if (isMultiRef) {
+    aiBtnLabel = '🧩 多图融合反推 (' + refCount + '张)';
+  } else if (refCount === 1) {
+    aiBtnLabel = '✨ AI 看图反推 / 润色';
+  }
+
   return '<div class="cg-panel">' +
     '<div class="cg-section">' +
     '<div class="cg-label-row">' +
@@ -1602,24 +1709,16 @@ function renderCustomDrawPanelHtml() {
     '<button type="button" id="btn-cg-preset-toggle" class="outline-btn cg-preset-btn" title="查看或编辑当前 AI 润色预设">' + (d.showPresetEditor ? '▲ 收起预设' : '⚙️ 预设') + '</button>' +
     '</div>' +
     presetEditorHtml +
-    (d.refImageDataUrl
-      ? ('<div id="cg-ref-preview-box" class="cg-ref-preview" title="点击查看大图对比">' +
-        '<img src="' + escapeHtml(d.refImageDataUrl) + '" alt="参考图" class="cg-ref-thumb" />' +
-        '<div class="cg-ref-info">' +
-        '<div class="cg-ref-name">' + escapeHtml(d.refImageName || '已上传参考图') + (d.refImageMeta ? (' · ' + escapeHtml(d.refImageMeta)) : '') + '</div>' +
-        '<div class="hint" style="margin:0;font-size:11.5px;">点击缩略图可全屏放大对比；想法框留空则纯反推</div>' +
-        '</div>' +
-        '<button type="button" id="btn-cg-remove-ref" class="outline-btn" style="padding:4px 9px;font-size:12px;flex:0 0 auto;">✕ 移除</button>' +
-        '</div>')
-      : '') +
-    '<input type="file" id="cg-ref-file" accept="image/*" style="display:none;" />' +
-    '<textarea id="cg-idea" rows="3" class="cg-textarea" placeholder="说说你想画什么，或先点下方「🖼️ 上传图片反推」看图写词（上传后可留空纯反推，也可写修改要求）">' + escapeHtml(d.idea) + '</textarea>' +
+    refPreviewHtml +
+    '<input type="file" id="cg-ref-file" accept="image/*" multiple style="display:none;" />' +
+    '<textarea id="cg-idea" rows="3" class="cg-textarea" placeholder="' + (isMultiRef && !isBatchMode ? '可选：指定多图融合分工（如：用图1的角色和服装，图2的动作构图，图3的光影场景），留空则由 AI 自动融合' : '说说你想画什么，或先点下方「🖼️ 上传图片反推」看图写词（支持一次多选多张图，留空纯反推也可写修改要求）') + '">' + escapeHtml(d.idea) + '</textarea>' +
     '<div class="cg-actions">' +
     '<span class="hint" style="margin:0;">生成后会先填入下方提示词框，你可以改完再画</span>' +
     '<div class="cg-actions-right">' +
     '<button type="button" id="btn-cg-web-gallery" class="outline-btn" style="padding:5px 10px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>🌐 图库选图</button>' +
-    '<button type="button" id="btn-cg-upload-ref" class="outline-btn" style="padding:5px 10px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + (d.refImageDataUrl ? '🖼️ 更换参考图' : '🖼️ 上传图片反推') + '</button>' +
-    '<button type="button" id="btn-cg-ai-prompt" class="outline-btn" style="padding:5px 12px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + (busyAi ? '⏳ AI 编写中...' : (d.refImageDataUrl ? '✨ AI 看图反推 / 润色' : '✨ AI 生成 / 润色提示词')) + '</button>' +
+    '<button type="button" id="btn-cg-upload-ref" class="outline-btn" style="padding:5px 10px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + (refCount > 0 ? '🖼️ 添加参考图' : '🖼️ 上传图片反推') + '</button>' +
+    (batchRunning ? '<button type="button" id="btn-cg-batch-stop" class="outline-btn" style="padding:5px 10px;font-size:12.5px;color:#f87171;border-color:rgba(248,113,113,.5);">⏹ 停止</button>' : '') +
+    '<button type="button" id="btn-cg-ai-prompt" class="outline-btn" style="padding:5px 12px;font-size:12.5px;"' + (busyAi ? ' disabled' : '') + '>' + aiBtnLabel + '</button>' +
     '</div></div></div>' +
 
     '<div class="cg-section">' +
@@ -1806,6 +1905,7 @@ const webGalleryState = {
   yuandianNav: null,
   yuandianContextKey: '',
   items: [],
+  selectedItems: [],
   loading: false,
   picking: false,
 };
@@ -2086,9 +2186,52 @@ async function fetchWebGalleryItems({ site = 'danbooru', sort = 'hot', query = '
   return { items, tagTruncated, nextCursor };
 }
 
+function getWebGalleryItemKey(it) {
+  return String(it?.site || '') + ':' + String(it?.id || '');
+}
+
+function syncWebGalleryMultiBar() {
+  const bar = $('#wg-multi-bar');
+  const countEl = $('#wg-multi-count');
+  if (!bar) return;
+  const n = webGalleryState.selectedItems.length;
+  bar.classList.toggle('hidden', n === 0);
+  if (countEl) countEl.textContent = '已选 ' + n + ' 张（最多 8 张）';
+  const fusionBtn = $('#btn-wg-multi-fusion');
+  const batchBtn = $('#btn-wg-multi-batch');
+  if (fusionBtn) fusionBtn.disabled = webGalleryState.picking || n < 1;
+  if (batchBtn) batchBtn.disabled = webGalleryState.picking || n < 1;
+  if ($('#btn-wg-multi-add')) $('#btn-wg-multi-add').disabled = webGalleryState.picking || n < 1;
+}
+
+function toggleWebGallerySelection(idx) {
+  const it = webGalleryState.items[idx];
+  if (!it) return;
+  const key = getWebGalleryItemKey(it);
+  const pos = webGalleryState.selectedItems.findIndex((x) => x.key === key);
+  if (pos >= 0) {
+    webGalleryState.selectedItems.splice(pos, 1);
+  } else {
+    if (webGalleryState.selectedItems.length >= 8) {
+      showToast('单次最多多选 8 张图片', 2200);
+      return;
+    }
+    webGalleryState.selectedItems.push({ ...it, key });
+  }
+  syncWebGalleryMultiBar();
+  renderWebGalleryGrid();
+}
+
+function clearWebGallerySelection() {
+  webGalleryState.selectedItems = [];
+  syncWebGalleryMultiBar();
+  renderWebGalleryGrid();
+}
+
 function renderWebGalleryGrid() {
   const grid = $('#wg-grid');
   if (!grid) return;
+  syncWebGalleryMultiBar();
   if (webGalleryState.loading) {
     grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:32px 10px;"><span class="spinner"></span><p style="margin-top:10px;">正在从图库加载图片...</p></div>';
     return;
@@ -2097,11 +2240,15 @@ function renderWebGalleryGrid() {
     grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:32px 10px;"><p>未找到图片，可尝试更换英文标签或切换图库站点</p></div>';
     return;
   }
+  const selOrderMap = new Map();
+  webGalleryState.selectedItems.forEach((s, i) => selOrderMap.set(s.key, i + 1));
   grid.innerHTML = webGalleryState.items.map((it, idx) => {
     const thumbSrc = toWebGalleryImgUrl(it.previewUrl, Boolean(it.direct));
     const meta = (it.width && it.height ? (it.width + '×' + it.height) : '') + (it.score ? (' · ♥' + it.score) : '');
-    return '<div class="wg-card">' +
+    const selNum = selOrderMap.get(getWebGalleryItemKey(it)) || 0;
+    return '<div class="wg-card' + (selNum ? ' is-selected' : '') + '">' +
       '<div class="wg-thumb-wrap" data-wg-preview="' + idx + '" title="点击查看大图">' +
+      '<button type="button" class="wg-sel-btn' + (selNum ? ' selected' : '') + '" data-wg-toggle-sel="' + idx + '" title="' + (selNum ? '取消多选' : '勾选多选（可批量或融合反推）') + '">' + (selNum ? ('✓ ' + selNum) : '○') + '</button>' +
       '<img src="' + escapeHtml(thumbSrc) + '" alt="图库预览" class="wg-thumb" loading="lazy" referrerpolicy="no-referrer" />' +
       (meta ? ('<span class="wg-badge">' + escapeHtml(meta) + '</span>') : '') +
       '</div>' +
@@ -2183,13 +2330,50 @@ function getRefImageSignature(dataUrl) {
   return s.length + ':' + s.slice(0, 64) + ':' + s.slice(-64);
 }
 
-function applyNewRefImageToDraft(d, { dataUrl = '', name = '', meta = '', forceClearOldPrompt = false } = {}) {
-  const prevSig = getRefImageSignature(d.refImageDataUrl);
-  const nextSig = getRefImageSignature(dataUrl);
-  const replacedExistingRef = Boolean(prevSig && nextSig && prevSig !== nextSig);
+function getRefImagesSignature(refImages) {
+  const arr = Array.isArray(refImages) ? refImages : [];
+  return arr.map((x) => getRefImageSignature(x?.dataUrl)).filter(Boolean).join('|');
+}
+
+function addRefImagesToDraft(d, newItems = [], { replace = false, forceClearOldPrompt = false } = {}) {
+  const list = ensureDraftRefImages(d);
+  const prevSig = getRefImagesSignature(list);
+  const incoming = (Array.isArray(newItems) ? newItems : [newItems])
+    .filter((x) => x && String(x.dataUrl || '').startsWith('data:image/'));
+  if (!incoming.length) return { added: 0, clearedOldPrompt: false, truncated: false };
+
+  let nextList = replace ? [] : list.slice();
+  const seenSigs = new Set(nextList.map((x) => getRefImageSignature(x.dataUrl)));
+  let added = 0;
+  let truncated = false;
+  for (const item of incoming) {
+    const sig = getRefImageSignature(item.dataUrl);
+    if (!sig || seenSigs.has(sig)) continue;
+    if (nextList.length >= 8) {
+      truncated = true;
+      break;
+    }
+    seenSigs.add(sig);
+    nextList.push({
+      id: 'ref_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      dataUrl: item.dataUrl,
+      name: String(item.name || '参考图'),
+      meta: String(item.meta || ''),
+      prompt: '',
+      title: '',
+      status: 'idle',
+      error: '',
+    });
+    added++;
+  }
+  d.refImages = nextList;
+  syncDraftLegacyRefFields(d);
+
+  const nextSig = getRefImagesSignature(nextList);
+  const changedRef = Boolean(prevSig && nextSig && prevSig !== nextSig);
   const promptFromOldRef = Boolean(d.promptRefSig && nextSig && d.promptRefSig !== nextSig);
   let clearedOldPrompt = false;
-  if ((forceClearOldPrompt || replacedExistingRef || promptFromOldRef) && (String(d.prompt || '').trim() || String(d.title || '').trim())) {
+  if ((forceClearOldPrompt || changedRef || promptFromOldRef) && (String(d.prompt || '').trim() || String(d.title || '').trim())) {
     d.prompt = '';
     d.title = '';
     d.promptRefSig = '';
@@ -2197,10 +2381,81 @@ function applyNewRefImageToDraft(d, { dataUrl = '', name = '', meta = '', forceC
     if ($('#cg-title')) $('#cg-title').value = '';
     clearedOldPrompt = true;
   }
-  d.refImageDataUrl = dataUrl;
-  d.refImageName = name;
-  d.refImageMeta = meta;
-  return clearedOldPrompt;
+  return { added, clearedOldPrompt, truncated };
+}
+
+function removeRefImageFromDraft(d, idx) {
+  const list = ensureDraftRefImages(d);
+  if (idx < 0 || idx >= list.length) return;
+  list.splice(idx, 1);
+  syncDraftLegacyRefFields(d);
+}
+
+function clearAllRefImagesFromDraft(d) {
+  d.refImages = [];
+  syncDraftLegacyRefFields(d);
+}
+
+function applyNewRefImageToDraft(d, { dataUrl = '', name = '', meta = '', forceClearOldPrompt = false, replace = false } = {}) {
+  const res = addRefImagesToDraft(d, [{ dataUrl, name, meta }], { replace, forceClearOldPrompt });
+  return res.clearedOldPrompt;
+}
+
+async function applyWebGalleryMultiSelection(action = 'add') {
+  if (webGalleryState.picking) return;
+  const targets = webGalleryState.selectedItems.slice(0, 8);
+  if (!targets.length) {
+    showToast('请先点击图片左上角圆圈勾选图片', 2200);
+    return;
+  }
+  webGalleryState.picking = true;
+  syncWebGalleryMultiBar();
+  showToast('正在批量拉取 ' + targets.length + ' 张图片...', 3000);
+  const loaded = [];
+  let failCount = 0;
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const it = targets[i];
+      try {
+        const { dataUrl, width, height } = await loadRemoteImageAsRefDataUrl(it.fullUrl || it.previewUrl, 1280, 0.88, Boolean(it.direct));
+        loaded.push({
+          dataUrl,
+          name: it.site + '_' + it.id + '.jpg',
+          meta: (width && height) ? (width + '×' + height) : '',
+        });
+      } catch (e) {
+        failCount++;
+        console.warn('[图库多选] 拉取失败:', it.id, e);
+      }
+    }
+    if (!loaded.length) {
+      showToast('全部图片拉取失败，请换其他图片或站点重试', 3200);
+      return;
+    }
+    const d = saveCustomDrawDraftFromDom();
+    const shouldReplace = action === 'fusion' || action === 'batch';
+    addRefImagesToDraft(d, loaded, { replace: shouldReplace, forceClearOldPrompt: shouldReplace });
+    if (action === 'fusion' && d.refImages.length >= 2) {
+      d.refMultiMode = 'fusion';
+    } else if (action === 'batch' && d.refImages.length >= 2) {
+      d.refMultiMode = 'batch';
+    }
+    webGalleryState.selectedItems = [];
+    syncWebGalleryMultiBar();
+    $('#modal-web-gallery')?.classList.add('hidden');
+    renderGalleryGrid();
+    if (action === 'fusion' || action === 'batch') {
+      if (failCount > 0) {
+        showToast('已拉取 ' + loaded.length + ' 张（' + failCount + ' 张失败），开始反推...', 2400);
+      }
+      await handleCustomAiPrompt();
+    } else {
+      showToast('已加入 ' + loaded.length + ' 张参考图' + (failCount ? ('（' + failCount + ' 张拉取失败）') : '') + '，可切换批量/融合模式后反推', 2800);
+    }
+  } finally {
+    webGalleryState.picking = false;
+    syncWebGalleryMultiBar();
+  }
 }
 
 async function pickWebGalleryItem(idx, autoReverse = false) {
@@ -2217,13 +2472,14 @@ async function pickWebGalleryItem(idx, autoReverse = false) {
       name: it.site + '_' + it.id + '.jpg',
       meta: (width && height) ? (width + '×' + height) : '',
       forceClearOldPrompt: Boolean(autoReverse),
+      replace: Boolean(autoReverse),
     });
     $('#modal-web-gallery')?.classList.add('hidden');
     renderGalleryGrid();
     if (autoReverse) {
       await handleCustomAiPrompt();
     } else {
-      showToast(clearedOld ? '已换入新参考图（已自动清空旧图提示词）' : '已选入参考图，可点「✨ AI 看图反推 / 润色」', 2400);
+      showToast(clearedOld ? '已加入参考图（共 ' + d.refImages.length + ' 张，已清空旧图提示词）' : ('已加入参考图（共 ' + d.refImages.length + ' 张），可继续选图或点反推'), 2400);
     }
   } catch (err) {
     showToast('拉取失败: ' + err.message, 3600);
@@ -2250,13 +2506,14 @@ async function pickDirectImageUrl(rawUrl, autoReverse = false) {
       name: baseName.slice(0, 48),
       meta: (width && height) ? (width + '×' + height) : '',
       forceClearOldPrompt: Boolean(autoReverse),
+      replace: Boolean(autoReverse),
     });
     $('#modal-web-gallery')?.classList.add('hidden');
     renderGalleryGrid();
     if (autoReverse) {
       await handleCustomAiPrompt();
     } else {
-      showToast(clearedOld ? '已拉取新参考图（已自动清空旧图提示词）' : '已拉取参考图，可点「✨ AI 看图反推 / 润色」', 2400);
+      showToast(clearedOld ? '已加入参考图（共 ' + d.refImages.length + ' 张，已清空旧图提示词）' : ('已拉取参考图（共 ' + d.refImages.length + ' 张）'), 2400);
     }
   } catch (err) {
     showToast('拉取直链失败: ' + err.message, 3600);
@@ -2265,22 +2522,153 @@ async function pickDirectImageUrl(rawUrl, autoReverse = false) {
   }
 }
 
-async function handleCustomAiPrompt() {
-  if (state._cgAiBusy) return;
+async function handleCustomBatchReverse() {
   const d = saveCustomDrawDraftFromDom();
+  const refList = ensureDraftRefImages(d);
+  if (!refList.length) return;
   const curCh = state.currentChapter;
   const chapterText = (!galleryStandaloneMode && d.useChapterText && curCh && Array.isArray(curCh.paragraphs) && curCh.paragraphs.length)
     ? ('【' + (curCh.title || ('第 ' + (state.currentChapterIdx + 1) + ' 章')) + '】\n' + curCh.paragraphs.join('\n')).trim()
     : '';
-  if (!d.idea.trim() && !d.prompt.trim() && !d.refImageDataUrl && !chapterText) {
+  const autoDraw = Boolean(d.batchAutoDraw);
+  const book = autoDraw ? getActiveGalleryBook() : null;
+
+  state._cgAiBusy = true;
+  state._cgBatchRunning = true;
+  state._cgBatchCancel = false;
+  let okCount = 0;
+  let errCount = 0;
+  let queuedCount = 0;
+
+  for (const it of refList) {
+    it.status = 'idle';
+    it.error = '';
+  }
+
+  try {
+    for (let i = 0; i < refList.length; i++) {
+      if (state._cgBatchCancel) break;
+      const item = refList[i];
+      item.status = 'running';
+      state._cgAiBusyText = '⏳ 批量反推 (' + (i + 1) + '/' + refList.length + ')...';
+      renderGalleryGrid();
+      try {
+        const res = await generateCustomPromptViaAI({
+          idea: d.idea,
+          bookCharacters: galleryStandaloneMode ? [] : (state.currentBook?.characters || []),
+          useDna: galleryStandaloneMode ? false : d.useDna,
+          chapterText,
+          lang: d.lang,
+          existingPrompt: '',
+          refImageDataUrls: [item.dataUrl],
+          customSystemPrompt: (d.showPresetEditor && !String(d.lang).startsWith('st:')) ? d.presetDraftText : '',
+        });
+        const out = typeof res === 'string' ? res : String(res?.prompt || '').trim();
+        const outTitle = typeof res === 'object' ? String(res?.title || '').trim() : '';
+        if (!out) throw new Error('AI 未返回有效提示词');
+        item.prompt = out;
+        item.title = outTitle || String(item.name || ('批量反推_' + (i + 1))).replace(/\.[^.]+$/, '').slice(0, 24);
+        item.status = 'done';
+        okCount++;
+        d.prompt = out;
+        d.title = item.title;
+        d.promptRefSig = getRefImageSignature(item.dataUrl);
+        if (autoDraw && book) {
+          await enqueueCustomGalleryJob({
+            book,
+            prompt: out,
+            title: item.title,
+            d,
+            switchTab: false,
+            silentToast: true,
+          });
+          queuedCount++;
+        }
+      } catch (err) {
+        item.status = 'error';
+        item.error = err?.message || String(err);
+        errCount++;
+      }
+      renderGalleryGrid();
+    }
+    const stopped = Boolean(state._cgBatchCancel);
+    if (stopped) {
+      showToast('⏹ 已停止批量反推（已完成 ' + okCount + ' 张' + (queuedCount ? ('，已入队画图 ' + queuedCount + ' 张') : '') + '）', 3200);
+    } else if (queuedCount > 0) {
+      showToast('⚡ 批量反推完成：成功 ' + okCount + ' 张' + (errCount ? ('，失败 ' + errCount + ' 张') : '') + '，已自动加入生图队列 ' + queuedCount + ' 组', 3600);
+      if (errCount === 0) {
+        galleryScope = 'queue';
+        $('#gal-tab-all')?.classList.remove('active');
+        $('#gal-tab-chapters')?.classList.remove('active');
+        $('#gal-tab-custom')?.classList.remove('active');
+        $('#gal-tab-queue')?.classList.add('active');
+        await refreshGalleryData(true);
+      }
+    } else {
+      showToast('⚡ 批量反推完成：成功 ' + okCount + ' 张' + (errCount ? ('，失败 ' + errCount + ' 张') : '') + '（点击缩略图可查看各图提示词）', 3400);
+    }
+  } finally {
+    state._cgAiBusy = false;
+    state._cgBatchRunning = false;
+    state._cgBatchCancel = false;
+    state._cgAiBusyText = '';
+    if (galleryScope === 'custom') renderGalleryGrid();
+  }
+}
+
+async function enqueueAllBatchDoneResults() {
+  const book = getActiveGalleryBook();
+  if (!book) return;
+  const d = saveCustomDrawDraftFromDom();
+  const doneList = ensureDraftRefImages(d).filter((x) => x.status === 'done' && String(x.prompt || '').trim());
+  if (!doneList.length) {
+    showToast('当前没有已反推完成的图片', 2200);
+    return;
+  }
+  for (let i = 0; i < doneList.length; i++) {
+    const it = doneList[i];
+    await enqueueCustomGalleryJob({
+      book,
+      prompt: it.prompt.trim(),
+      title: it.title || String(it.name || ('批量反推_' + (i + 1))).replace(/\.[^.]+$/, '').slice(0, 24),
+      d,
+      switchTab: false,
+      silentToast: true,
+    });
+  }
+  galleryScope = 'queue';
+  $('#gal-tab-all')?.classList.remove('active');
+  $('#gal-tab-chapters')?.classList.remove('active');
+  $('#gal-tab-custom')?.classList.remove('active');
+  $('#gal-tab-queue')?.classList.add('active');
+  await refreshGalleryData(true);
+  showToast('已将全部 ' + doneList.length + ' 组反推结果加入生图队列', 2800);
+}
+
+async function handleCustomAiPrompt() {
+  if (state._cgAiBusy) return;
+  const d = saveCustomDrawDraftFromDom();
+  const refList = ensureDraftRefImages(d);
+  if (refList.length >= 2 && d.refMultiMode === 'batch') {
+    await handleCustomBatchReverse();
+    return;
+  }
+  const curCh = state.currentChapter;
+  const chapterText = (!galleryStandaloneMode && d.useChapterText && curCh && Array.isArray(curCh.paragraphs) && curCh.paragraphs.length)
+    ? ('【' + (curCh.title || ('第 ' + (state.currentChapterIdx + 1) + ' 章')) + '】\n' + curCh.paragraphs.join('\n')).trim()
+    : '';
+  if (!d.idea.trim() && !d.prompt.trim() && !refList.length && !chapterText) {
     showToast('请先上传参考图、勾选看本章正文，或输入画面想法 / 已有提示词', 2400);
     return;
   }
-  const usedRefSig = getRefImageSignature(d.refImageDataUrl);
+  const usedRefSig = getRefImagesSignature(refList);
   const effectiveExistingPrompt = (usedRefSig && d.promptRefSig && d.promptRefSig !== usedRefSig) ? '' : d.prompt;
   state._cgAiBusy = true;
+  state._cgAiBusyText = refList.length >= 2
+    ? ('⏳ 多图融合反推中 (' + refList.length + '张)...')
+    : (refList.length === 1 ? '⏳ AI 反推中...' : '⏳ AI 编写中...');
   const btn = $('#btn-cg-ai-prompt');
-  if (btn) { btn.disabled = true; btn.textContent = d.refImageDataUrl ? '⏳ AI 反推中...' : '⏳ AI 编写中...'; }
+  if (btn) { btn.disabled = true; btn.textContent = state._cgAiBusyText; }
   try {
     const res = await generateCustomPromptViaAI({
       idea: d.idea,
@@ -2289,7 +2677,7 @@ async function handleCustomAiPrompt() {
       chapterText,
       lang: d.lang,
       existingPrompt: effectiveExistingPrompt,
-      refImageDataUrl: d.refImageDataUrl || '',
+      refImageDataUrls: refList.map((x) => x.dataUrl),
       customSystemPrompt: (d.showPresetEditor && !String(d.lang).startsWith('st:')) ? d.presetDraftText : '',
     });
     const out = typeof res === 'string' ? res : String(res?.prompt || '').trim();
@@ -2304,6 +2692,7 @@ async function handleCustomAiPrompt() {
       if ($('#cg-title')) $('#cg-title').value = outTitle;
     }
     const tags = [];
+    if (refList.length >= 2) tags.push('融合 ' + refList.length + ' 张图');
     if (chapterText) tags.push('本章正文');
     if (dnaNames.length) tags.push('DNA：' + dnaNames.join('、'));
     showToast(tags.length ? ('✨ 已生成提示词（已带入' + tags.join(' + ') + '）') : '✨ AI 已生成提示词，可直接修改后画图', 2800);
@@ -2311,33 +2700,28 @@ async function handleCustomAiPrompt() {
     showToast('AI 写词失败: ' + err.message, 4000);
   } finally {
     state._cgAiBusy = false;
-    const b2 = $('#btn-cg-ai-prompt');
-    if (b2) { b2.disabled = false; b2.textContent = d.refImageDataUrl ? '✨ AI 看图反推 / 润色' : '✨ AI 生成 / 润色提示词'; }
+    state._cgAiBusyText = '';
+    if (galleryScope === 'custom') renderGalleryGrid();
   }
 }
 
-async function startCustomGalleryGeneration() {
-  const book = getActiveGalleryBook();
-  if (!book) return;
-  const d = saveCustomDrawDraftFromDom();
-  const prompt = d.prompt.trim();
-  if (!prompt) {
-    showToast('请先输入生图提示词（或点 AI 生成）', 2400);
-    return;
-  }
-  const snappedW = Math.max(256, Math.min(2048, Math.round((Number(d.width) || 832) / 64) * 64));
-  const snappedH = Math.max(256, Math.min(2048, Math.round((Number(d.height) || 1216) / 64) * 64));
-  const count = Math.max(1, Math.min(4, Number(d.count) || 1));
-  const rawSeed = String(d.seed || '').trim();
+async function enqueueCustomGalleryJob({ book, prompt, title = '', d = null, switchTab = false, silentToast = false } = {}) {
+  if (!book || !String(prompt || '').trim()) return;
+  const draft = d || getCustomDrawDraft();
+  const cleanPrompt = String(prompt).trim();
+  const snappedW = Math.max(256, Math.min(2048, Math.round((Number(draft.width) || 832) / 64) * 64));
+  const snappedH = Math.max(256, Math.min(2048, Math.round((Number(draft.height) || 1216) / 64) * 64));
+  const count = Math.max(1, Math.min(4, Number(draft.count) || 1));
+  const rawSeed = String(draft.seed || '').trim();
   const fixedSeed = rawSeed && /^\d+$/.test(rawSeed) ? Number(rawSeed) : null;
-  const titleBase = d.title.trim() || (d.idea.trim() || prompt).slice(0, 18);
+  const titleBase = String(title || '').trim() || (draft.idea.trim() || cleanPrompt).slice(0, 18);
   const illId = 'custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
 
   const rec = {
     id: illId,
     title: titleBase,
-    basePrompt: prompt,
-    flatPrompt: prompt,
+    basePrompt: cleanPrompt,
+    flatPrompt: cleanPrompt,
     characters: [],
     size: { width: snappedW, height: snappedH },
     paragraphIndex: -1,
@@ -2353,29 +2737,33 @@ async function startCustomGalleryGeneration() {
   await saveChapter(book.id, CUSTOM_GALLERY_CH_IDX, bucket);
   setLiveImgStatus(book.id, CUSTOM_GALLERY_CH_IDX, illId, rec.status);
 
-  // Switch to queue tab so user immediately sees progress
-  galleryScope = 'queue';
-  $('#gal-tab-all')?.classList.remove('active');
-  $('#gal-tab-chapters')?.classList.remove('active');
-  $('#gal-tab-custom')?.classList.remove('active');
-  $('#gal-tab-queue')?.classList.add('active');
-  await refreshGalleryData(true);
-  showToast('已加入生图队列（' + count + ' 张 · ' + snappedW + '×' + snappedH + '）', 2400);
+  if (switchTab) {
+    galleryScope = 'queue';
+    $('#gal-tab-all')?.classList.remove('active');
+    $('#gal-tab-chapters')?.classList.remove('active');
+    $('#gal-tab-custom')?.classList.remove('active');
+    $('#gal-tab-queue')?.classList.add('active');
+    await refreshGalleryData(true);
+  }
+  if (!silentToast) {
+    showToast('已加入生图队列（' + count + ' 张 · ' + snappedW + '×' + snappedH + '）', 2400);
+  }
 
+  const backendChoice = draft.backend || 'follow';
   // Run sequentially in background via shared image gen queue
   (async () => {
     try {
       const effective = resolveEffectiveConfig({
         ...state.readerConfig,
-        ...(d.backend !== 'follow' ? { mode: d.backend } : {}),
+        ...(backendChoice !== 'follow' ? { mode: backendChoice } : {}),
       });
       for (let i = 0; i < count; i++) {
         const seedOverride = fixedSeed != null ? (fixedSeed + i) : undefined;
         const gen = await enqueueImageGenSlot(() => {
           const item = {
             ...rec,
-            basePrompt: prompt,
-            flatPrompt: prompt,
+            basePrompt: cleanPrompt,
+            flatPrompt: cleanPrompt,
             characters: [],
             forceSize: { width: snappedW, height: snappedH },
             ...(seedOverride !== undefined ? { seed: seedOverride, forceSeed: seedOverride } : {}),
@@ -2397,9 +2785,9 @@ async function startCustomGalleryGeneration() {
         vers.push({
           imageId: newImgId,
           genMeta: gen.meta,
-          prompt,
-          flatPrompt: prompt,
-          basePrompt: prompt,
+          prompt: cleanPrompt,
+          flatPrompt: cleanPrompt,
+          basePrompt: cleanPrompt,
           characters: [],
           createdAt: new Date().toISOString(),
         });
@@ -2424,6 +2812,25 @@ async function startCustomGalleryGeneration() {
       showToast('自定义画图失败: ' + (err.message || err), 4500);
     }
   })();
+}
+
+async function startCustomGalleryGeneration() {
+  const book = getActiveGalleryBook();
+  if (!book) return;
+  const d = saveCustomDrawDraftFromDom();
+  const prompt = d.prompt.trim();
+  if (!prompt) {
+    showToast('请先输入生图提示词（或点 AI 生成）', 2400);
+    return;
+  }
+  await enqueueCustomGalleryJob({
+    book,
+    prompt,
+    title: d.title,
+    d,
+    switchTab: true,
+    silentToast: false,
+  });
 }
 
 function getGalleryTargetClearChIdx() {

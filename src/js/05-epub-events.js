@@ -1835,22 +1835,38 @@ function bindEvents() {
   });
   $('#gallery-grid').addEventListener('change', async (e) => {
     if (e.target.id === 'cg-ref-file') {
-      const file = e.target.files?.[0];
+      const files = Array.from(e.target.files || []);
       e.target.value = '';
-      if (!file) return;
+      if (!files.length) return;
       try {
         const d = saveCustomDrawDraftFromDom();
-        const { dataUrl, width, height } = await compressImageFileToDataUrl(file, 1280, 0.88);
-        const clearedOld = applyNewRefImageToDraft(d, {
-          dataUrl,
-          name: file.name || '参考图',
-          meta: (width && height) ? (width + '×' + height) : '',
-        });
+        const loaded = [];
+        for (const file of files) {
+          const { dataUrl, width, height } = await compressImageFileToDataUrl(file, 1280, 0.88);
+          loaded.push({
+            dataUrl,
+            name: file.name || '参考图',
+            meta: (width && height) ? (width + '×' + height) : '',
+          });
+        }
+        const { added, clearedOldPrompt, truncated } = addRefImagesToDraft(d, loaded, { replace: false });
         renderGalleryGrid();
-        showToast(clearedOld ? '已换入新参考图（已自动清空旧图提示词）' : '已载入参考图，点「✨ AI 看图反推 / 润色」即可反推提示词', 2400);
+        const total = d.refImages.length;
+        if (added === 0) {
+          showToast(truncated ? '已达 8 张上限，请先移除部分参考图' : '所选图片已在参考图列表中', 2400);
+        } else if (total >= 2) {
+          showToast('已载入 ' + added + ' 张参考图（共 ' + total + ' 张' + (truncated ? '，超出8张上限已截断' : '') + '），可选批量反推或多图融合', 2800);
+        } else {
+          showToast(clearedOldPrompt ? '已换入新参考图（已自动清空旧图提示词）' : '已载入参考图，点「✨ AI 看图反推 / 润色」即可反推提示词', 2400);
+        }
       } catch (err) {
         showToast('载入参考图失败：' + (err?.message || err), 3000);
       }
+      return;
+    }
+    if (e.target.id === 'cg-batch-auto-draw') {
+      saveCustomDrawDraftFromDom();
+      renderGalleryGrid();
       return;
     }
     if (e.target.id === 'cg-size-preset') {
@@ -1929,10 +1945,55 @@ function bindEvents() {
     }
     if (e.target.closest('#btn-cg-remove-ref')) {
       const d = saveCustomDrawDraftFromDom();
-      d.refImageDataUrl = '';
-      d.refImageName = '';
-      d.refImageMeta = '';
+      clearAllRefImagesFromDraft(d);
       renderGalleryGrid();
+      return;
+    }
+    const modeBtn = e.target.closest('[data-cg-ref-mode]');
+    if (modeBtn) {
+      const d = saveCustomDrawDraftFromDom();
+      const nextMode = modeBtn.dataset.cgRefMode === 'fusion' ? 'fusion' : 'batch';
+      if (d.refMultiMode !== nextMode) {
+        d.refMultiMode = nextMode;
+        renderGalleryGrid();
+      }
+      return;
+    }
+    const delTileBtn = e.target.closest('[data-cg-ref-del]');
+    if (delTileBtn) {
+      e.stopPropagation();
+      const d = saveCustomDrawDraftFromDom();
+      removeRefImageFromDraft(d, Number(delTileBtn.dataset.cgRefDel));
+      renderGalleryGrid();
+      return;
+    }
+    const refTile = e.target.closest('[data-cg-ref-tile]');
+    if (refTile) {
+      const d = getCustomDrawDraft();
+      const idx = Number(refTile.dataset.cgRefTile);
+      const it = ensureDraftRefImages(d)[idx];
+      if (it) {
+        if (d.refMultiMode === 'batch' && it.status === 'done' && String(it.prompt || '').trim() && String(d.prompt || '').trim() !== String(it.prompt || '').trim()) {
+          d.prompt = it.prompt;
+          d.title = it.title || '';
+          d.promptRefSig = getRefImageSignature(it.dataUrl);
+          if ($('#cg-prompt')) $('#cg-prompt').value = d.prompt;
+          if ($('#cg-title')) $('#cg-title').value = d.title;
+          showToast('已切换查看 图' + (idx + 1) + ' 的反推提示词（再次点击可放大原图）', 2200);
+        } else {
+          const title = '图' + (idx + 1) + ' · ' + (it.name || '参考图') + (it.meta ? (' · ' + it.meta) : '');
+          openFullscreenImageUrl(it.dataUrl, title);
+        }
+      }
+      return;
+    }
+    if (e.target.closest('#btn-cg-batch-stop')) {
+      state._cgBatchCancel = true;
+      showToast('已请求停止，当前这张完成后将中止批量反推', 2400);
+      return;
+    }
+    if (e.target.closest('#btn-cg-batch-draw-all')) {
+      await enqueueAllBatchDoneResults();
       return;
     }
     if (e.target.closest('#cg-ref-preview-box')) {
@@ -2162,7 +2223,25 @@ function bindEvents() {
   $('#btn-wg-load-url')?.addEventListener('click', () => {
     pickDirectImageUrl($('#wg-direct-url')?.value || '', false);
   });
+  $('#btn-wg-multi-clear')?.addEventListener('click', () => {
+    clearWebGallerySelection();
+  });
+  $('#btn-wg-multi-add')?.addEventListener('click', () => {
+    applyWebGalleryMultiSelection('add');
+  });
+  $('#btn-wg-multi-fusion')?.addEventListener('click', () => {
+    applyWebGalleryMultiSelection('fusion');
+  });
+  $('#btn-wg-multi-batch')?.addEventListener('click', () => {
+    applyWebGalleryMultiSelection('batch');
+  });
   $('#wg-grid')?.addEventListener('click', (e) => {
+    const selEl = e.target.closest('[data-wg-toggle-sel]');
+    if (selEl) {
+      e.stopPropagation();
+      toggleWebGallerySelection(Number(selEl.dataset.wgToggleSel));
+      return;
+    }
     const revEl = e.target.closest('[data-wg-reverse]');
     if (revEl) {
       pickWebGalleryItem(Number(revEl.dataset.wgReverse), true);
