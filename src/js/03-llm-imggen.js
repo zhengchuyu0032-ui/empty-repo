@@ -2333,7 +2333,7 @@ function attachImagesToLastUserMsg(messages, imageDataUrls = []) {
   messages.push({ role: 'user', content: [{ type: 'text', text: '请根据附带的参考图片反推最终生图提示词。' }, ...imgParts] });
 }
 
-async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDna = true, chapterText = '', lang = '', existingPrompt = '', refImageDataUrl = '', refImageDataUrls = [], customSystemPrompt = '', signal = null } = {}) {
+async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDna = true, chapterText = '', lang = '', existingPrompt = '', refImageDataUrl = '', refImageDataUrls = [], customSystemPrompt = '', signal = null, bypassPlanPool = false } = {}) {
   const effective = resolveEffectiveConfig(state.readerConfig);
   if (!effective.llmProfile) {
     throw new Error('未找到可用的 LLM 配置，请先在设置中同步酒馆或配置 API');
@@ -2459,10 +2459,12 @@ async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDn
     if (hasRefImg) {
       attachImagesToLastUserMsg(finalBody.messages, refList);
     }
-    const rawOut = await enqueueLlmPlanSlot(
-      () => callLlmOpenAI(effective.llmProfile, finalBody, toolFields, signal),
-      signal
-    );
+    const rawOut = bypassPlanPool
+      ? await callLlmOpenAI(effective.llmProfile, finalBody, toolFields, signal)
+      : await enqueueLlmPlanSlot(
+          () => callLlmOpenAI(effective.llmProfile, finalBody, toolFields, signal),
+          signal
+        );
     const parsed = parseIllustrationResponse(rawOut, stRaw.startTag || 'image###', stRaw.endTag || '###');
     const firstItem = parsed?.items?.[0];
     if (firstItem && (firstItem.flatPrompt || firstItem.basePrompt)) {
@@ -2494,7 +2496,9 @@ async function generateCustomPromptViaAI({ idea = '', bookCharacters = [], useDn
     attachImagesToLastUserMsg(requestBody.messages, refList);
   }
 
-  const out = await enqueueLlmPlanSlot(() => callLlmOpenAI(effective.llmProfile, requestBody, [], signal), signal);
+  const out = bypassPlanPool
+    ? await callLlmOpenAI(effective.llmProfile, requestBody, [], signal)
+    : await enqueueLlmPlanSlot(() => callLlmOpenAI(effective.llmProfile, requestBody, [], signal), signal);
   let cleaned = String(out || '')
     .replace(/<anima_tag_think>[\s\S]*?<\/anima_tag_think>/gi, '')
     .replace(/^```[\w-]*\s*/i, '')

@@ -1497,6 +1497,7 @@ function getCustomDrawDraft() {
       refImages: [],
       refMultiMode: 'batch',
       batchAutoDraw: true,
+      batchConcurrency: 3,
       promptRefSig: '',
       backend: 'follow',
       sizePreset: '832x1216',
@@ -1539,6 +1540,10 @@ function ensureDraftRefImages(d) {
   if (typeof d.batchAutoDraw !== 'boolean') {
     d.batchAutoDraw = true;
   }
+  const bc = Number(d.batchConcurrency);
+  if (!Number.isFinite(bc) || bc < 1 || bc > 4) {
+    d.batchConcurrency = 3;
+  }
   syncDraftLegacyRefFields(d);
   return d.refImages;
 }
@@ -1552,6 +1557,7 @@ function saveCustomDrawDraftFromDom() {
   d.useDna = Boolean($('#cg-use-dna')?.checked);
   if ($('#cg-use-chapter')) d.useChapterText = Boolean($('#cg-use-chapter').checked);
   if ($('#cg-batch-auto-draw')) d.batchAutoDraw = Boolean($('#cg-batch-auto-draw').checked);
+  if ($('#cg-batch-concurrency')) d.batchConcurrency = Math.max(1, Math.min(4, Number($('#cg-batch-concurrency').value) || 3));
   d.lang = $('#cg-lang')?.value || resolveDefaultCustomPolishKey();
   if ($('#cg-preset-text')) d.presetDraftText = $('#cg-preset-text').value;
   d.backend = $('#cg-backend')?.value || 'follow';
@@ -1670,12 +1676,19 @@ function renderCustomDrawPanelHtml() {
       '<div class="cg-ref-strip">' + tilesHtml + '</div>' +
       (isBatchMode
         ? ('<div class="cg-ref-batch-bar">' +
-          '<label class="cg-check"><input type="checkbox" id="cg-batch-auto-draw" ' + (d.batchAutoDraw ? 'checked' : '') + ' /> 每张反推完成自动加入生图队列（按下方尺寸/张数）</label>' +
+          '<label class="cg-check"><input type="checkbox" id="cg-batch-auto-draw" ' + (d.batchAutoDraw ? 'checked' : '') + ' /> 每张反推完成自动加入生图队列</label>' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          '<label class="cg-check">LLM并发 <select id="cg-batch-concurrency" class="cg-select" style="padding:2px 6px;font-size:11.5px;"' + (busyAi ? ' disabled' : '') + '>' +
+          '<option value="1"' + (d.batchConcurrency === 1 ? ' selected' : '') + '>1（串行）</option>' +
+          '<option value="2"' + (d.batchConcurrency === 2 ? ' selected' : '') + '>2 并发</option>' +
+          '<option value="3"' + (d.batchConcurrency === 3 ? ' selected' : '') + '>3 并发</option>' +
+          '<option value="4"' + (d.batchConcurrency === 4 ? ' selected' : '') + '>4 并发</option>' +
+          '</select></label>' +
           (batchDoneCount > 0 && !busyAi
             ? ('<button type="button" id="btn-cg-batch-draw-all" class="outline-btn" style="padding:4px 9px;font-size:11.5px;">🎨 全部反推结果开画 (' + batchDoneCount + ')</button>')
             : '') +
-          '</div>' +
-          '<div class="hint" style="margin:0;font-size:11.5px;">每张图独立反推；反推完成后点击缩略图可把该图提示词填到下方查看/微调，未反推前点击可放大原图</div>')
+          '</div></div>' +
+          '<div class="hint" style="margin:0;font-size:11.5px;">多图并发独立反推；反推完成后点击缩略图可把该图提示词填到下方查看/微调，未反推前点击可放大原图</div>')
         : ('<div class="hint" style="margin:0;font-size:11.5px;">将全部 ' + refCount + ' 张图一起发给 AI 融合为 1 条提示词（推荐 2～4 张；可在想法框写分工，如「图1角色 + 图2姿势 + 图3背景」）</div>')) +
       '</div>';
   }
@@ -2532,26 +2545,42 @@ async function handleCustomBatchReverse() {
     : '';
   const autoDraw = Boolean(d.batchAutoDraw);
   const book = autoDraw ? getActiveGalleryBook() : null;
+  const concurrency = Math.max(1, Math.min(4, Number(d.batchConcurrency) || 3));
+  const workerCount = Math.min(concurrency, refList.length);
+  const abortCtrl = new AbortController();
 
   state._cgAiBusy = true;
   state._cgBatchRunning = true;
   state._cgBatchCancel = false;
+  state._cgBatchAbort = abortCtrl;
   let okCount = 0;
   let errCount = 0;
   let queuedCount = 0;
+  let finishedCount = 0;
+  let activeCount = 0;
+  let nextIdx = 0;
 
   for (const it of refList) {
     it.status = 'idle';
     it.error = '';
   }
 
-  try {
-    for (let i = 0; i < refList.length; i++) {
-      if (state._cgBatchCancel) break;
+  const refreshBatchProgress = () => {
+    state._cgAiBusyText = workerCount > 1
+      ? ('⏳ 并发反推 (' + finishedCount + '/' + refList.length + ' · 进行中' + activeCount + ')')
+      : ('⏳ 批量反推 (' + Math.min(refList.length, finishedCount + 1) + '/' + refList.length + ')...');
+    if (galleryScope === 'custom') renderGalleryGrid();
+  };
+
+  const runWorker = async () => {
+    while (true) {
+      if (state._cgBatchCancel || abortCtrl.signal.aborted) break;
+      const i = nextIdx++;
+      if (i >= refList.length) break;
       const item = refList[i];
       item.status = 'running';
-      state._cgAiBusyText = '⏳ 批量反推 (' + (i + 1) + '/' + refList.length + ')...';
-      renderGalleryGrid();
+      activeCount++;
+      refreshBatchProgress();
       try {
         const res = await generateCustomPromptViaAI({
           idea: d.idea,
@@ -2562,6 +2591,8 @@ async function handleCustomBatchReverse() {
           existingPrompt: '',
           refImageDataUrls: [item.dataUrl],
           customSystemPrompt: (d.showPresetEditor && !String(d.lang).startsWith('st:')) ? d.presetDraftText : '',
+          signal: abortCtrl.signal,
+          bypassPlanPool: workerCount > 1,
         });
         const out = typeof res === 'string' ? res : String(res?.prompt || '').trim();
         const outTitle = typeof res === 'object' ? String(res?.title || '').trim() : '';
@@ -2573,7 +2604,7 @@ async function handleCustomBatchReverse() {
         d.prompt = out;
         d.title = item.title;
         d.promptRefSig = getRefImageSignature(item.dataUrl);
-        if (autoDraw && book) {
+        if (autoDraw && book && !state._cgBatchCancel) {
           await enqueueCustomGalleryJob({
             book,
             prompt: out,
@@ -2585,12 +2616,24 @@ async function handleCustomBatchReverse() {
           queuedCount++;
         }
       } catch (err) {
-        item.status = 'error';
-        item.error = err?.message || String(err);
-        errCount++;
+        if (err?.name === 'AbortError' || state._cgBatchCancel) {
+          item.status = 'idle';
+          item.error = '';
+        } else {
+          item.status = 'error';
+          item.error = err?.message || String(err);
+          errCount++;
+        }
+      } finally {
+        activeCount = Math.max(0, activeCount - 1);
+        finishedCount++;
+        refreshBatchProgress();
       }
-      renderGalleryGrid();
     }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     const stopped = Boolean(state._cgBatchCancel);
     if (stopped) {
       showToast('⏹ 已停止批量反推（已完成 ' + okCount + ' 张' + (queuedCount ? ('，已入队画图 ' + queuedCount + ' 张') : '') + '）', 3200);
@@ -2611,6 +2654,7 @@ async function handleCustomBatchReverse() {
     state._cgAiBusy = false;
     state._cgBatchRunning = false;
     state._cgBatchCancel = false;
+    state._cgBatchAbort = null;
     state._cgAiBusyText = '';
     if (galleryScope === 'custom') renderGalleryGrid();
   }

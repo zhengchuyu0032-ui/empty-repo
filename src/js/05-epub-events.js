@@ -1989,7 +1989,8 @@ function bindEvents() {
     }
     if (e.target.closest('#btn-cg-batch-stop')) {
       state._cgBatchCancel = true;
-      showToast('已请求停止，当前这张完成后将中止批量反推', 2400);
+      try { state._cgBatchAbort?.abort(); } catch {}
+      showToast('正在中止批量反推...', 2000);
       return;
     }
     if (e.target.closest('#btn-cg-batch-draw-all')) {
